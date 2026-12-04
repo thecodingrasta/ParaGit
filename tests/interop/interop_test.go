@@ -10,7 +10,7 @@
 //	go test ./tests/interop -v                       (from Windows)
 //	go test ./tests/interop -v                       (from inside WSL, with Windows interop on)
 //
-// WORKCOPY_INTEROP_DISTRO selects the distribution (default Debian).
+// PARAGIT_INTEROP_DISTRO selects the distribution (default Debian).
 package interop
 
 import (
@@ -26,8 +26,8 @@ import (
 	"testing"
 	"time"
 
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 func TestMain(m *testing.M) {
@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 }
 
 func distro() string {
-	if value := os.Getenv("WORKCOPY_INTEROP_DISTRO"); value != "" {
+	if value := os.Getenv("PARAGIT_INTEROP_DISTRO"); value != "" {
 		return value
 	}
 	return "Debian"
@@ -51,12 +51,12 @@ func repositoryRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for depth := 0; depth < 4; depth++ {
-		if body, readErr := os.ReadFile(filepath.Join(directory, "go.mod")); readErr == nil && strings.HasPrefix(string(body), "module workcopy") {
+		if body, readErr := os.ReadFile(filepath.Join(directory, "go.mod")); readErr == nil && strings.HasPrefix(string(body), "module paragit") {
 			return directory
 		}
 		directory = filepath.Dir(directory)
 	}
-	t.Fatal("cannot find the Workcopy source root")
+	t.Fatal("cannot find the ParaGit source root")
 	return ""
 }
 
@@ -82,7 +82,7 @@ func run(t *testing.T, name string, env []string, dir string, args ...string) (s
 
 func build(t *testing.T, goos, output string) {
 	t.Helper()
-	out, errText, code := run(t, "go", []string{"GOOS=" + goos, "GOARCH=amd64", "CGO_ENABLED=0"}, repositoryRoot(t), "build", "-trimpath", "-buildvcs=false", "-o", output, "./cmd/workcopy")
+	out, errText, code := run(t, "go", []string{"GOOS=" + goos, "GOARCH=amd64", "CGO_ENABLED=0"}, repositoryRoot(t), "build", "-trimpath", "-buildvcs=false", "-o", output, "./cmd/paragit")
 	if code != 0 {
 		t.Fatalf("cross-compiling for %s failed: %s %s", goos, out, errText)
 	}
@@ -100,7 +100,7 @@ func decode(t *testing.T, stdout string) workspace.Report {
 const attributes = "*.cs text eol=crlf\n*.sh text eol=lf\n*.txt text eol=lf\n*.dat -text\n"
 
 // interopRepository holds files whose working-tree form is fixed by attributes
-// alone, so every Workcopy build on every platform must write identical bytes.
+// alone, so every ParaGit build on every platform must write identical bytes.
 func interopRepository(t *testing.T, r *testutil.Repository) {
 	t.Helper()
 	r.Write("src/Big.cs", strings.Repeat("class C {}\n", 30))
@@ -123,7 +123,7 @@ func treeBytes(t *testing.T, root string) map[string]string {
 		relative, _ := filepath.Rel(root, path)
 		relative = filepath.ToSlash(relative)
 		if entry.IsDir() {
-			if relative == ".workcopy" {
+			if relative == ".paragit" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -164,8 +164,8 @@ func TestLinuxBuildInWSLOnAWindowsRepository(t *testing.T) {
 		t.Skip("Git for Windows is not installed")
 	}
 	temp := t.TempDir()
-	linuxBinary := filepath.Join(temp, "workcopy-linux")
-	windowsBinary := filepath.Join(temp, "workcopy.exe")
+	linuxBinary := filepath.Join(temp, "paragit-linux")
+	windowsBinary := filepath.Join(temp, "paragit.exe")
 	build(t, "linux", linuxBinary)
 	build(t, "windows", windowsBinary)
 	toLinux := func(windowsPath string) string {
@@ -180,17 +180,24 @@ func TestLinuxBuildInWSLOnAWindowsRepository(t *testing.T) {
 	interopRepository(t, repo)
 	linuxRepo, linuxRoot := toLinux(repo.Path), toLinux(filepath.Join(repo.Parent, "linux-lanes"))
 	// The Linux binary runs from the WSL filesystem, as a real install would.
-	installed := "/tmp/workcopy-interop"
-	if out, code := wsl(t, "sh", "-c", fmt.Sprintf("cp %q %s && chmod +x %s", toLinux(linuxBinary), installed, installed)); code != 0 {
+	installed, code := wsl(t, "mktemp", "/tmp/wc-interop-bin.XXXXXXXX")
+	if code != 0 || !strings.HasPrefix(installed, "/tmp/wc-interop-bin.") {
+		t.Fatalf("creating a disposable Linux executable path: %d %s", code, installed)
+	}
+	t.Cleanup(func() { _, _ = wsl(t, "rm", "-f", "--", installed) })
+	if out, code := wsl(t, "cp", "--", toLinux(linuxBinary), installed); code != 0 {
 		t.Fatalf("installing the Linux binary in WSL: %d %s", code, out)
 	}
+	if out, code := wsl(t, "chmod", "+x", installed); code != 0 {
+		t.Fatalf("making the disposable Linux binary executable: %d %s", code, out)
+	}
 	linux := func(arguments ...string) (string, int) {
-		out, _, code := run(t, "wsl.exe", nil, "", append([]string{"-d", distro(), "--exec", "env", "WORKCOPY_SETTINGS=/dev/null", installed}, arguments...)...)
+		out, _, code := run(t, "wsl.exe", nil, "", append([]string{"-d", distro(), "--exec", "env", "PARAGIT_SETTINGS=/dev/null", installed}, arguments...)...)
 		return out, code
 	}
 
 	// 1. The Linux build creates a lane from the Windows repository.
-	out, code := linux("create", "lx", "--all", "--repo", linuxRepo, "--root", linuxRoot, "--json")
+	out, code := linux("create", "lx", "--all", "--allow-temp-root", "--repo", linuxRepo, "--root", linuxRoot, "--json")
 	if code != 0 {
 		t.Fatalf("Linux create on a Windows drive: %d %s", code, out)
 	}
@@ -199,7 +206,7 @@ func TestLinuxBuildInWSLOnAWindowsRepository(t *testing.T) {
 	}
 
 	// 2. The Windows build creates a lane from the same repository.
-	out, _, code = run(t, windowsBinary, nil, repo.Path, "create", "win", "--all", "--repo", repo.Path, "--root", filepath.Join(repo.Parent, "win-lanes"), "--json")
+	out, _, code = run(t, windowsBinary, nil, repo.Path, "create", "win", "--all", "--allow-temp-root", "--repo", repo.Path, "--root", filepath.Join(repo.Parent, "win-lanes"), "--json")
 	if code != 0 {
 		t.Fatalf("Windows create: %d %s", code, out)
 	}
@@ -225,7 +232,7 @@ func TestLinuxBuildInWSLOnAWindowsRepository(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(repo.Parent, "linux-lanes", "lx", "docs", "readme.txt"), []byte("one\ntwo\nthree\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	out, code = linux("merge", "lx", "--repo", linuxRepo, "--root", linuxRoot, "--json")
+	out, code = linux("merge", "lx", "--worktree", "--repo", linuxRepo, "--root", linuxRoot, "--json")
 	if code != 0 {
 		t.Fatalf("Linux merge on a Windows drive: %d %s", code, out)
 	}
@@ -247,7 +254,7 @@ func TestLinuxBuildInWSLOnAWindowsRepository(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(windowsLane, "docs", "readme.txt"), []byte("one\ntwo\nthree\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	out, _, code = run(t, windowsBinary, nil, repo.Path, "merge", "win", "--repo", repo.Path, "--root", filepath.Join(repo.Parent, "win-lanes"), "--json")
+	out, _, code = run(t, windowsBinary, nil, repo.Path, "merge", "win", "--worktree", "--repo", repo.Path, "--root", filepath.Join(repo.Parent, "win-lanes"), "--json")
 	if code != 0 {
 		t.Fatalf("Windows merge: %d %s", code, out)
 	}
@@ -262,20 +269,28 @@ func TestLinuxBuildInWSLOnAWindowsRepository(t *testing.T) {
 		t.Fatalf("Windows Git must see exactly the one change in the Windows review: %d %q", statusCode, status)
 	}
 
-	// 5. WORKCOPY_GIT is honoured and fails closed.
-	out, _, _ = run(t, "wsl.exe", nil, "", "-d", distro(), "--exec", "env", "WORKCOPY_SETTINGS=/dev/null", "WORKCOPY_GIT=/usr/bin/git", installed, "doctor", "--repo", linuxRepo, "--json")
-	if !strings.Contains(out, "WORKCOPY_GIT=/usr/bin/git") {
+	// 5. PARAGIT_GIT is honoured and fails closed.
+	out, _, _ = run(t, "wsl.exe", nil, "", "-d", distro(), "--exec", "env", "PARAGIT_SETTINGS=/dev/null", "PARAGIT_GIT=/usr/bin/git", installed, "doctor", "--repo", linuxRepo, "--json")
+	if !strings.Contains(out, "PARAGIT_GIT=/usr/bin/git") {
 		t.Fatalf("doctor should report the chosen Git program: %s", out)
 	}
-	out, _, code = run(t, "wsl.exe", nil, "", "-d", distro(), "--exec", "env", "WORKCOPY_SETTINGS=/dev/null", "WORKCOPY_GIT=/no/such/git", installed, "doctor", "--json")
+	out, _, code = run(t, "wsl.exe", nil, "", "-d", distro(), "--exec", "env", "PARAGIT_SETTINGS=/dev/null", "PARAGIT_GIT=/no/such/git", installed, "doctor", "--json")
 	if code != 3 || !strings.Contains(out, "git-unavailable") {
-		t.Fatalf("a bad WORKCOPY_GIT must fail closed: %d %s", code, out)
+		t.Fatalf("a bad PARAGIT_GIT must fail closed: %d %s", code, out)
 	}
 
 	// 6. Each build accepts the other platform's spelling of a path it can reach,
 	// answers in the spelling it was given, and refuses what it cannot reach with
 	// the reason.
 	winLanes := filepath.Join(repo.Parent, "win-lanes")
+	out, code = linux("create", "wrong-runtime", "--all", "--allow-temp-root", "--repo", linuxRepo, "--root", toLinux(winLanes), "--json")
+	if code != 3 || !strings.Contains(out, "incompatible-root-coordination") {
+		t.Fatalf("native Linux must refuse mutation of a Windows-owned root: %d %s", code, out)
+	}
+	out, _, code = run(t, windowsBinary, nil, repo.Path, "create", "wrong-runtime", "--all", "--allow-temp-root", "--repo", repo.Path, "--root", linuxRoot, "--json")
+	if code != 3 || !strings.Contains(out, "incompatible-root-coordination") {
+		t.Fatalf("native Windows must refuse mutation of a Linux-owned root: %d %s", code, out)
+	}
 	out, _, code = run(t, windowsBinary, nil, repo.Path, "list", "--repo", linuxRepo, "--root", toLinux(winLanes), "--json")
 	if listed := decode(t, out); code != 0 || len(listed.Workspaces) != 1 || listed.Workspaces[0].Path != toLinux(windowsLane) {
 		t.Fatalf("the Windows build given /mnt paths must list the lane and answer in /mnt form (%s): %d %s", toLinux(windowsLane), code, out)
@@ -302,7 +317,7 @@ func TestLinuxBuildInWSLOnAWindowsRepository(t *testing.T) {
 // --- WSL driving the Windows build ---------------------------------------------
 
 // TestWindowsBuildFromInsideWSL: the owner's working arrangement. Kiro runs in
-// WSL and drives workcopy.exe through interop with Windows paths, on a
+// WSL and drives paragit.exe through interop with Windows paths, on a
 // repository that lives on NTFS.
 func TestWindowsBuildFromInsideWSL(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -331,7 +346,7 @@ func TestWindowsBuildFromInsideWSL(t *testing.T) {
 		t.Skipf("no writable Windows temp directory: %v", err)
 	}
 	t.Cleanup(func() { os.RemoveAll(temp) })
-	exe := filepath.Join(temp, "workcopy.exe")
+	exe := filepath.Join(temp, "paragit.exe")
 	build(t, "windows", exe)
 
 	repo := filepath.Join(temp, "repo")
@@ -383,7 +398,7 @@ func TestWindowsBuildFromInsideWSL(t *testing.T) {
 		t.Fatal(err)
 	}
 	// WSLENV forwards the variable to the Windows process, translating the path.
-	env := []string{"WSLENV=WORKCOPY_SETTINGS/p", "WORKCOPY_SETTINGS=" + filepath.Join(temp, "empty.env")}
+	env := []string{"WSLENV=PARAGIT_SETTINGS/p", "PARAGIT_SETTINGS=" + filepath.Join(temp, "empty.env")}
 
 	// WC-022: the /mnt/<drive> spelling an agent in WSL already has is accepted
 	// as it is, no wslpath needed, and answered in kind.
@@ -394,20 +409,54 @@ func TestWindowsBuildFromInsideWSL(t *testing.T) {
 		windows := wslpath("-w", path)
 		return "/mnt/" + strings.ToLower(windows[:1]) + strings.ReplaceAll(windows[2:], `\`, "/")
 	}
-	out, code := exeIn(env, "create", "l0", "--all", "--repo", conventional(repo), "--root", conventional(filepath.Join(temp, "lanes0")), "--json")
+	root0 := filepath.Join(temp, "lanes zero")
+	out, code := exeIn(env, "create", "l0", "--all", "--allow-temp-root", "--repo", conventional(repo), "--root", conventional(root0), "--json")
 	if code != 0 {
 		t.Fatalf("create with /mnt paths through interop: %d %s", code, out)
 	}
-	if got, want := decode(t, out).Workspace.Path, conventional(filepath.Join(temp, "lanes0"))+"/l0"; got != want {
+	if got, want := decode(t, out).Workspace.Path, conventional(root0)+"/l0"; got != want {
 		t.Fatalf("the lane must be reported as the /mnt path it was asked for: %q, want %q", got, want)
 	}
-	if _, err = os.Stat(filepath.Join(temp, "lanes0", "l0", "src", "Big.cs")); err != nil {
+	if _, err = os.Stat(filepath.Join(root0, "l0", "src", "Big.cs")); err != nil {
 		t.Fatalf("the lane must be reachable at the reported path: %v", err)
+	}
+	// A settings-only invocation has no CLI path spelling to infer from. Ask
+	// WSL to forward only the presentation preference to the Windows process.
+	write(".git/paragit.env", "PARAGIT_ROOT="+wslpath("-w", root0)+"\n")
+	wslEnv := []string{
+		"WSLENV=PARAGIT_SETTINGS/p:PARAGIT_PATH_STYLE/w",
+		"PARAGIT_SETTINGS=" + filepath.Join(temp, "empty.env"),
+		"PARAGIT_PATH_STYLE=wsl",
+	}
+	want := conventional(filepath.Join(root0, "l0"))
+	if text, exit := exeIn(wslEnv, "path", "l0"); exit != 0 || strings.TrimSpace(text) != want {
+		t.Fatalf("settings-only shell path: %d %q, want %q", exit, text, want)
+	}
+	if info, err := os.Stat(want); err != nil || !info.IsDir() {
+		t.Fatalf("WSL cannot consume the returned path %q: %v", want, err)
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		text, exit := exeIn(wslEnv, "path", "l0", "--json")
+		if exit != 0 || decode(t, text).Workspace.Path != want {
+			t.Fatalf("settings-only JSON path (attempt %d): %d %s", attempt+1, exit, text)
+		}
+	}
+	for _, args := range [][]string{{"path", "l0"}, {"path", "l0", "--path-style", "windows"}} {
+		pathEnv := env
+		if len(args) > 2 {
+			pathEnv = wslEnv
+		}
+		if text, exit := exeIn(pathEnv, args...); exit != 0 || strings.TrimSpace(text) != wslpath("-w", filepath.Join(root0, "l0")) {
+			t.Fatalf("Windows path response %v: %d %q", args, exit, text)
+		}
+	}
+	if err := os.Remove(filepath.Join(repo, ".git", "paragit.env")); err != nil {
+		t.Fatal(err)
 	}
 	if out, code = exeIn(env, "list", "--repo", "/tmp/not-on-a-drive", "--json"); code != 2 || !strings.Contains(out, "wsl-path-unreachable") {
 		t.Fatalf("a path in the Linux filesystem cannot be opened by the .exe: %d %s", code, out)
 	}
-	out, code = exeIn(env, "create", "l1", "--all", "--repo", winRepo, "--root", winRoot, "--json")
+	out, code = exeIn(env, "create", "l1", "--all", "--allow-temp-root", "--repo", winRepo, "--root", winRoot, "--json")
 	if code != 0 {
 		t.Fatalf("create through interop: %d %s", code, out)
 	}
@@ -429,14 +478,14 @@ func TestWindowsBuildFromInsideWSL(t *testing.T) {
 	if out, code = exeIn(env, "status", "l1", "--repo", winRepo, "--root", winRoot, "--json"); code != 0 || !strings.Contains(out, "docs/readme.txt") || strings.Contains(out, ".kiro") {
 		t.Fatalf("status after a WSL-side edit: %d %s", code, out)
 	}
-	out, code = exeIn(env, "merge", "l1", "--repo", winRepo, "--root", winRoot, "--json")
+	out, code = exeIn(env, "merge", "l1", "--worktree", "--repo", winRepo, "--root", winRoot, "--json")
 	if code != 0 {
 		t.Fatalf("merge through interop: %d %s", code, out)
 	}
 	review := decode(t, out).Review
 	listing := git("worktree", "list", "--porcelain")
 	if strings.Contains(listing, "prunable") {
-		t.Fatalf("a review made by workcopy.exe must be healthy for Windows Git:\n%s", listing)
+		t.Fatalf("a review made by paragit.exe must be healthy for Windows Git:\n%s", listing)
 	}
 	if status, _, statusCode := run(t, gitExe, nil, repo, "-C", review.Path, "status", "--porcelain"); statusCode != 0 || strings.TrimSpace(status) != "M docs/readme.txt" {
 		t.Fatalf("Windows Git status in the review: %d %q", statusCode, status)

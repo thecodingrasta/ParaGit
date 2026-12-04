@@ -19,7 +19,7 @@ Use ParaGit's existing MCP tools first. ParaGit creates plain folders from commi
 
 ## Preview and create
 
-1. Use `paragit_create` with a unique lane `name`, explicit `projects` or an owner-defined `profile`, and `dryRun: true`.
+1. Use `paragit_create` with a unique lane `name`, explicit `projects` or an owner-defined `profile`, and `dryRun: true`. Pass `git: true` only when local diff/commit tracking inside the lane is requested, and pass `allowTempRoot: true` only when the user explicitly consents to a temporary root.
 2. Review the full plan, selected paths, warnings, source bytes, storage headroom, and owner limits. A dry-run is not an apply token; ParaGit rechecks current state when applying.
 3. If the user requested lane creation and the preview matches the request, repeat the same scope and selection with `dryRun: false`. Otherwise present the preview and wait for the user.
 4. Verify the returned lane identity with `paragit_lane_context` and `paragit_status` before assigning work.

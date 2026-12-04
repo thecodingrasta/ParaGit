@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
 )
 
 var windowsDrivePath = regexp.MustCompile(`^/mnt/[a-zA-Z](/|$)`)
@@ -51,7 +51,7 @@ type storageLocation struct{ what, path string }
 // filesystem, and a review 9.4 s against 0.8 s. Mount options (msize,
 // cache=loose) changed less than 10%, because every create, rename and close is
 // a round trip to Windows that the host serialises.
-const laneStorageAdvice = "Set WORKCOPY_ROOT in the Workcopy settings file (or pass --root) to a directory on the WSL filesystem, for example ~/.workcopy/lanes; the repository can stay where it is."
+const laneStorageAdvice = "Set PARAGIT_ROOT in the ParaGit settings file (or pass --root) to a directory on the WSL filesystem, for example ~/.paragit/lanes; the repository can stay where it is."
 
 // driveWarnings explains what goes wrong when a repository or lane storage
 // lives on a Windows drive but the Linux build is driving it.
@@ -65,7 +65,7 @@ func driveWarnings(goos string, wsl bool, locations []storageLocation) []string 
 			warnings = append(warnings, fmt.Sprintf("The lane storage %s is on a Windows drive seen from WSL (drvfs/9p). Every file operation there is a round trip to Windows, so creating, reviewing and syncing a lane is roughly ten times slower than on the WSL filesystem. %s", location.path, laneStorageAdvice))
 			continue
 		}
-		warnings = append(warnings, fmt.Sprintf("The %s %s is on a Windows drive seen from WSL (drvfs/9p). Reading it works, but a review worktree written by Linux git is invalid for Windows git (it shows as prunable), and a symlink made by Share is unreadable from Windows. Use the Windows workcopy.exe when Windows tools must see the lanes, or keep the repository on the WSL filesystem.", location.what, location.path))
+		warnings = append(warnings, fmt.Sprintf("The %s %s is on a Windows drive seen from WSL (drvfs/9p). Reading it works, but a review worktree written by Linux git is invalid for Windows git (it shows as prunable), and a symlink made by Share is unreadable from Windows. Use the Windows paragit.exe when Windows tools must see the lanes, or keep the repository on the WSL filesystem.", location.what, location.path))
 	}
 	return warnings
 }
@@ -93,7 +93,7 @@ func Doctor(ctx context.Context, version, repository, root string) (Report, erro
 		return report, err
 	}
 	lines := []string{
-		fmt.Sprintf("Workcopy %s", version),
+		fmt.Sprintf("ParaGit %s", version),
 		fmt.Sprintf("Runtime: %s %s/%s", runtime.Version(), runtime.GOOS, runtime.GOARCH),
 		fmt.Sprintf("Git: %s (%s)", strings.TrimSpace(string(output)), gitPath),
 		"Filesystem: " + fsops.BackendDescription,
@@ -111,6 +111,18 @@ func Doctor(ctx context.Context, version, repository, root string) (Report, erro
 	if engine, newErr := New(ctx, repository, root); newErr == nil {
 		lines = append(lines, "Repository: "+engine.Repository.Root, "Lane storage: "+engine.WorkRoot)
 		lines = append(lines, volumeLine("Repository volume", engine.Repository.Root), volumeLine("Lane storage volume", engine.WorkRoot))
+		if root, rootErr := fsops.OpenRoot(engine.WorkRoot); rootErr == nil {
+			if present, checkErr := checkCoordination(root); checkErr != nil {
+				report.Warnings = append(report.Warnings, checkErr.Error())
+			} else if present {
+				lines = append(lines, "Root coordination: "+strings.TrimSpace(coordinationRecord())+" (legacy binaries can bypass this check)")
+			} else {
+				lines = append(lines, "Root coordination: unmarked; stop older ParaGit clients before enabling writes")
+			}
+			root.Close()
+		} else if !os.IsNotExist(rootErr) {
+			report.Warnings = append(report.Warnings, "Cannot inspect root coordination: "+rootErr.Error())
+		}
 		if config, configErr := engine.Repository.CheckoutConfig(ctx); configErr == nil {
 			ending := "LF"
 			if engine.Repository.NativeCRLF() {

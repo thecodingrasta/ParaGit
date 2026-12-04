@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -114,7 +115,7 @@ func TestWriteAtomicFromStreamsVerifiesAndLeavesNothingOnFailure(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(directory)
 	for _, entry := range entries {
-		if IsTempArtifact(entry.Name()) {
+		if strings.HasPrefix(entry.Name(), TempPrefix) {
 			t.Errorf("a failed write left a temporary file: %s", entry.Name())
 		}
 	}

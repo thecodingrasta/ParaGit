@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -82,13 +83,77 @@ func TestSyncDryRunLeavesSourceAndMetadataUnchanged(t *testing.T) {
 	r, e, lane := fixtureLane(t)
 	r.Write("b.txt", "upstream\n")
 	r.Commit("upstream")
-	before, _ := os.ReadFile(filepath.Join(lane, ".workcopy", "manifest.json"))
+	before, _ := os.ReadFile(filepath.Join(lane, ".paragit", "manifest.json"))
 	if _, err := e.Sync(context.Background(), "task", true); err != nil {
 		t.Fatal(err)
 	}
-	after, _ := os.ReadFile(filepath.Join(lane, ".workcopy", "manifest.json"))
+	after, _ := os.ReadFile(filepath.Join(lane, ".paragit", "manifest.json"))
 	b, _ := os.ReadFile(filepath.Join(lane, "b.txt"))
 	if string(before) != string(after) || string(b) != "base\n" {
 		t.Fatal("dry-run mutated lane")
+	}
+}
+
+func TestResolveBlocksMetadataFromLaneFileAndHandlesMissingLocalAndMode(t *testing.T) {
+	r, e, lane := fixtureLane(t)
+	r.Write("b.txt", "upstream-exec\n")
+	if err := os.Chmod(filepath.Join(r.Path, "b.txt"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	r.Git("update-index", "--add", "--chmod=+x", "b.txt")
+	r.Commit("upstream exec")
+	if err := os.WriteFile(filepath.Join(lane, "b.txt"), []byte("local-exec\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := e.Sync(t.Context(), "task", false)
+	if err != nil || len(synced.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict: %+v %v", synced, err)
+	}
+	cid := synced.Conflicts[0].ID
+
+	// 1. FromLaneFile must reject internal .paragit metadata paths.
+	if _, err = e.Resolve(t.Context(), "task", "b.txt", ResolveOptions{
+		ExpectedConflict: cid,
+		FromFile:         ".paragit/manifest.json",
+		FromLaneFile:     true,
+	}, false); err == nil {
+		t.Fatal("FromLaneFile accepted .paragit/manifest.json")
+	}
+
+	// 2. Delete conflicted file on disk; must be resolvable via --expect-local missing,
+	// and --from-file must preserve upstream 0755 executable mode!
+	if err = os.Remove(filepath.Join(lane, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Resolve(t.Context(), "task", "b.txt", ResolveOptions{
+		ExpectedConflict: cid,
+		UseUpstream:      true,
+	}, false); failureCode(t, err) != "local-content-changed" {
+		t.Fatalf("expected local-content-changed when missing file not acknowledged, got: %v", err)
+	}
+	extFile := filepath.Join(t.TempDir(), "res.sh")
+	if err = os.WriteFile(extFile, []byte("#!/bin/sh\necho ok\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Resolve(t.Context(), "task", "b.txt", ResolveOptions{
+		ExpectedConflict: cid,
+		ExpectedLocal:    "missing",
+		FromFile:         extFile,
+	}, false); err != nil {
+		t.Fatalf("resolve missing local with --expect-local missing failed: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if info, statErr := os.Stat(filepath.Join(lane, "b.txt")); statErr != nil || info.Mode().Perm()&0111 == 0 {
+			t.Fatalf("lost upstream executable mode on resolved deleted file: %v %v", info, statErr)
+		}
+	}
+	opened, err := e.openLane(t.Context(), "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.close()
+	review, err := e.Merge(t.Context(), "task", MergeOptions{}, false)
+	if err != nil || review.Review == nil || review.Review.Files["b.txt"].Mode != 0755 {
+		t.Fatalf("expected resolved mode 0755 in review, got: %+v %v", review.Review, err)
 	}
 }

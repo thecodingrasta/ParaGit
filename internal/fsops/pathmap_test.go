@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 var (
@@ -112,7 +112,8 @@ func TestRenderWritesPathsInTheRequestedFormAndRoundTrips(t *testing.T) {
 
 func TestRenderTextConvertsPathsInsideMessagesAndCommands(t *testing.T) {
 	cases := []struct{ name, in, want string }{
-		{"quoted path with spaces", `git -C "C:\Users\me\my repo" worktree remove "C:\lanes\.workcopy-reviews\task-1234abcd"`, `git -C "/mnt/c/Users/me/my repo" worktree remove "/mnt/c/lanes/.workcopy-reviews/task-1234abcd"`},
+		{"quoted path with spaces", `git -C "C:\Users\me\my repo" worktree remove "C:\lanes\.paragit-reviews\task-1234abcd"`, `git -C "/mnt/c/Users/me/my repo" worktree remove "/mnt/c/lanes/.paragit-reviews/task-1234abcd"`},
+		{"double-quoted path with apostrophe", `git -C "C:\Users\O'Connor\my repo" status`, `git -C "/mnt/c/Users/O'Connor/my repo" status`},
 		{"single quotes", `git -C 'C:\Users\me' status`, `git -C '/mnt/c/Users/me' status`},
 		{"bare path ends at whitespace", `Workspace C:\lanes\task is ready`, `Workspace /mnt/c/lanes/task is ready`},
 		{"sentence punctuation is not part of the path", `created at C:\lanes\task.`, `created at /mnt/c/lanes/task.`},
@@ -142,7 +143,7 @@ func TestRenderTextConvertsPathsInsideMessagesAndCommands(t *testing.T) {
 
 type sample struct {
 	Name    string
-	Path    string
+	Path    string `paragitPath:"absolute"`
 	Nested  *sample
 	List    []string
 	Table   map[string]string
@@ -152,19 +153,19 @@ type sample struct {
 
 func TestRenderCopyConvertsEveryStringAndNeverTouchesTheOriginal(t *testing.T) {
 	original := &sample{
-		Name: "lane", Path: `C:\lanes\task`, List: []string{`C:\a`, "relative"},
+		Name: "lane", Path: `C:\lane root\task`, List: []string{`C:\a`, "relative"},
 		Table:  map[string]string{`src\file.cs`: `C:\b`},
 		Nested: &sample{Path: `D:\deep`}, Any: `C:\c`, private: `C:\hidden`,
 	}
 	environmentOverride := onWindows
-	got := renderCopy(reflect.ValueOf(original), FormWSL, environmentOverride, "/mnt").Interface().(*sample)
-	if got.Path != "/mnt/c/lanes/task" || got.List[0] != "/mnt/c/a" || got.List[1] != "relative" || got.Table[`src\file.cs`] != "/mnt/c/b" || got.Nested.Path != "/mnt/d/deep" || got.Any != "/mnt/c/c" {
+	got := renderCopy(reflect.ValueOf(original), FormWSL, environmentOverride, "/mnt", false).Interface().(*sample)
+	if got.Path != "/mnt/c/lane root/task" || got.List[0] != "/mnt/c/a" || got.List[1] != "relative" || got.Table[`src\file.cs`] != "/mnt/c/b" || got.Nested.Path != "/mnt/d/deep" || got.Any != "/mnt/c/c" {
 		t.Errorf("not every string was converted: %+v nested=%+v", got, got.Nested)
 	}
 	if got.Name != "lane" {
 		t.Errorf("a string with no path must be unchanged: %q", got.Name)
 	}
-	if original.Path != `C:\lanes\task` || original.List[0] != `C:\a` || original.Table[`src\file.cs`] != `C:\b` || original.Nested.Path != `D:\deep` || original.Any != `C:\c` {
+	if original.Path != `C:\lane root\task` || original.List[0] != `C:\a` || original.Table[`src\file.cs`] != `C:\b` || original.Nested.Path != `D:\deep` || original.Any != `C:\c` {
 		t.Errorf("the original was modified: %+v", original)
 	}
 	if got == original || got.Nested == original.Nested {

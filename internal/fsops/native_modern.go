@@ -26,8 +26,12 @@ func (r *nativeRoot) create(name string, mode os.FileMode) (*os.File, error) {
 	return r.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 }
 func (r *nativeRoot) mkdir(name string, mode os.FileMode) error { return r.root.Mkdir(name, mode) }
-func (r *nativeRoot) remove(name string) error                  { return r.root.Remove(name) }
-func (r *nativeRoot) rename(old, new string) error              { return r.root.Rename(old, new) }
-func (r *nativeRoot) readlink(name string) (string, error)      { return r.root.Readlink(name) }
-func (r *nativeRoot) symlink(target, name string) error         { return r.root.Symlink(target, name) }
-func (r *nativeRoot) filesystem() fs.FS                         { return r.root.FS() }
+func (r *nativeRoot) remove(name string) error {
+	return retryTransientFS(func() error { return r.root.Remove(name) })
+}
+func (r *nativeRoot) rename(old, new string) error {
+	return retryTransientFS(func() error { return r.root.Rename(old, new) })
+}
+func (r *nativeRoot) readlink(name string) (string, error) { return r.root.Readlink(name) }
+func (r *nativeRoot) symlink(target, name string) error    { return r.root.Symlink(target, name) }
+func (r *nativeRoot) filesystem() fs.FS                    { return r.root.FS() }

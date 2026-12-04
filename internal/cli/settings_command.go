@@ -7,9 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"workcopy/internal/model"
-	"workcopy/internal/settings"
-	"workcopy/internal/workspace"
+	"paragit/internal/model"
+	"paragit/internal/settings"
+	"paragit/internal/workspace"
 )
 
 // showSettings prints every effective setting and where it came from, or with
@@ -20,7 +20,7 @@ func showSettings(ctx context.Context, a arguments, resolved *settings.Resolved)
 		return report, usage(errUnexpected("settings"))
 	}
 	if a.boolean("project-file") && !a.boolean("init") {
-		return report, usage(errors.New("--project-file only goes with --init; plain `workcopy settings` already shows the repository file when there is one"))
+		return report, usage(errors.New("--project-file only goes with --init; plain `paragit settings` already shows the repository file when there is one"))
 	}
 	// The repository, when there is one: its settings file takes part. Outside a
 	// repository the user-level view is still the right answer.
@@ -84,9 +84,9 @@ func showSettings(ctx context.Context, a arguments, resolved *settings.Resolved)
 	case resolved.ProjectFile != "":
 		report.Message = "Settings file: " + resolved.ProjectFile + " (this repository)"
 	case resolved.File != "":
-		report.Message = "Settings file: " + resolved.File + ". `workcopy settings --init --project-file` creates one for this repository only"
+		report.Message = "Settings file: " + resolved.File + ". `paragit settings --init --project-file` creates one for this repository only"
 	case resolved.Candidate != "":
-		report.Message = "No settings file yet. `workcopy settings --init` creates " + resolved.Candidate
+		report.Message = "No settings file yet. `paragit settings --init` creates " + resolved.Candidate
 	}
 	return report, nil
 }

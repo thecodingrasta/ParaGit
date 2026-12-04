@@ -13,10 +13,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
 
 // requireGitIdentity checks, before any object or receipt is written, that Git
@@ -29,7 +29,7 @@ func (e *Engine) requireGitIdentity(ctx context.Context, directory string) error
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return model.Fail(3, "git-identity-missing", "Git has no author/committer identity, so the review cannot be committed. Set one with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, or export GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL for the Workcopy process. The prepared review is unchanged; approve the same receipt again afterwards.")
+			return model.Fail(3, "git-identity-missing", "Git has no author/committer identity, so the review cannot be committed. Set one with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, or export GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL for the ParaGit process. The prepared review is unchanged; approve the same receipt again afterwards.")
 		}
 	}
 	return nil
@@ -77,13 +77,13 @@ func (e *Engine) commitReview(ctx context.Context, name string, options MergeOpt
 	if len(options.Message) > 65536 || strings.ContainsRune(options.Message, 0) || !utf8.ValidString(options.Message) {
 		return report, model.Fail(2, "invalid-message", "Commit message must be nonempty UTF-8 text under 64 KiB without NUL")
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
 	if !dryRun {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
@@ -113,11 +113,11 @@ func (e *Engine) commitReview(ctx context.Context, name string, options MergeOpt
 		if err = e.verifyReviewGit(ctx, *receipt, receipt.BaseCommit); err != nil {
 			return report, err
 		}
-		if err = e.verifyReviewFiles(*receipt, opened.snapshot.Manifest.RespectExecutableBits); err != nil {
+		if err = e.verifyReviewFiles(ctx, *receipt, opened.snapshot.Manifest.RespectExecutableBits); err != nil {
 			return report, err
 		}
 		if _, err = e.Repository.Run(ctx, receipt.Path, nil, "diff-index", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", receipt.BaseCommit, "--"); err != nil {
-			return report, model.Fail(3, "review-index-changed", "Review staging changed; Workcopy will not overwrite it")
+			return report, model.Fail(3, "review-index-changed", "Review staging changed; ParaGit will not overwrite it")
 		}
 		gitDir = receipt.Path
 	}
@@ -133,7 +133,7 @@ func (e *Engine) commitReview(ctx context.Context, name string, options MergeOpt
 		report.Message = "Commit approval validated without creating Git objects, refs or metadata."
 		return report, nil
 	}
-	directory, err := os.MkdirTemp("", "workcopy-index-")
+	directory, err := os.MkdirTemp("", "paragit-index-")
 	if err != nil {
 		return report, err
 	}
@@ -142,7 +142,7 @@ func (e *Engine) commitReview(ctx context.Context, name string, options MergeOpt
 	root := opened.root
 	if receipt.Path != "" {
 		var openErr error
-		root, openErr = fsops.OpenRoot(receipt.Path)
+		root, openErr = e.openFileRoot(receipt.Path)
 		if openErr != nil {
 			return report, openErr
 		}
@@ -154,6 +154,21 @@ func (e *Engine) commitReview(ctx context.Context, name string, options MergeOpt
 	}
 	sort.Strings(names)
 	var indexEntries bytes.Buffer
+	baseTreeFlag := "--empty"
+	if receipt.Path == "" {
+		baseTreeFlag = receipt.BaseCommit
+		zeroOID := strings.Repeat("0", len(receipt.BaseCommit))
+		deleted := []string{}
+		for filename := range opened.snapshot.Baseline.Files {
+			if _, ok := receipt.Files[filename]; !ok {
+				deleted = append(deleted, filename)
+			}
+		}
+		sort.Strings(deleted)
+		for _, filename := range deleted {
+			fmt.Fprintf(&indexEntries, "0 %s\t%s%c", zeroOID, filename, 0)
+		}
+	}
 	for _, filename := range names {
 		version := receipt.Files[filename]
 		oid := version.ObjectID
@@ -189,7 +204,7 @@ func (e *Engine) commitReview(ctx context.Context, name string, options MergeOpt
 		}
 		fmt.Fprintf(&indexEntries, "%o %s\t%s%c", mode, oid, filename, 0)
 	}
-	if _, err = e.Repository.RunIndex(ctx, gitDir, index, nil, "read-tree", "--empty"); err != nil {
+	if _, err = e.Repository.RunIndex(ctx, gitDir, index, nil, "read-tree", baseTreeFlag); err != nil {
 		return report, err
 	}
 	if _, err = e.Repository.RunIndex(ctx, gitDir, index, indexEntries.Bytes(), "update-index", "-z", "--index-info"); err != nil {
@@ -212,6 +227,9 @@ func (e *Engine) commitReview(ctx context.Context, name string, options MergeOpt
 		return report, fmt.Errorf("invalid commit ID")
 	}
 	if receipt.Path == "" {
+		if err = e.Repository.Pin(ctx, opened.snapshot.Manifest.ID, receipt.Commit); err != nil {
+			return report, fmt.Errorf("retain the approved worktree-free commit: %w", err)
+		}
 		receipt.State = "committed"
 		if _, err = replaceReview(opened.store, *receipt); err != nil {
 			return report, err
@@ -260,7 +278,7 @@ func (e *Engine) finishCommit(ctx context.Context, store *state.Store, receipt m
 	if !git.ValidObjectID(receipt.Commit) {
 		return fmt.Errorf("invalid pending commit")
 	}
-	if err = e.verifyReviewFiles(receipt, snapshot.Manifest.RespectExecutableBits); err != nil {
+	if err = e.verifyReviewFiles(ctx, receipt, snapshot.Manifest.RespectExecutableBits); err != nil {
 		return err
 	}
 	current, err := e.Repository.Run(ctx, receipt.Path, nil, "rev-parse", "--verify", "HEAD")

@@ -9,13 +9,13 @@ import (
 	"strings"
 	"sync"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 // A Windows checkout is reached by two spellings under WSL: C:\Users\me\repo
 // from Windows, /mnt/c/Users/me/repo from Linux. An agent running in WSL drives
 // the Windows build with the second and expects it back; a person in a Windows
-// terminal drives the Linux build with the first. Workcopy accepts both at its
+// terminal drives the Linux build with the first. ParaGit accepts both at its
 // edges, works internally in its own platform's form, and answers in the form the
 // caller used.
 
@@ -110,7 +110,7 @@ func toNative(path string, env environment) (string, PathForm, error) {
 			return strings.ToUpper(match[1]) + `:\` + rest, FormWSL, nil
 		}
 		if strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") {
-			return "", FormNative, model.Fail(2, "wsl-path-unreachable", fmt.Sprintf("%q is not on a Windows drive, so the Windows build cannot open it. A path inside WSL's own Linux filesystem needs the Linux build; a Windows drive is reachable as /mnt/c/... from WSL (if your drives are mounted somewhere else, set WORKCOPY_WSL_MOUNT_ROOT to that directory).", path))
+			return "", FormNative, model.Fail(2, "wsl-path-unreachable", fmt.Sprintf("%q is not on a Windows drive, so the Windows build cannot open it. A path inside WSL's own Linux filesystem needs the Linux build; a Windows drive is reachable as /mnt/c/... from WSL (if your drives are mounted somewhere else, set PARAGIT_WSL_MOUNT_ROOT to that directory).", path))
 		}
 		return path, FormNative, nil
 	}
@@ -139,7 +139,7 @@ func toNative(path string, env environment) (string, PathForm, error) {
 }
 
 func windowsPathOnPOSIX(path, goos string) error {
-	return model.Fail(2, "windows-path-on-posix", fmt.Sprintf("%q is a Windows path, but this Workcopy build runs on %s outside WSL, where a Windows drive does not exist. Pass a POSIX path.", path, goos))
+	return model.Fail(2, "windows-path-on-posix", fmt.Sprintf("%q is a Windows path, but this ParaGit build runs on %s outside WSL, where a Windows drive does not exist. Pass a POSIX path.", path, goos))
 }
 
 // driveMountPoint finds where Linux mounted a Windows drive, from the kernel's
@@ -204,7 +204,7 @@ func mountedDrive(root string) *regexp.Regexp {
 
 // WSLMountRootEnvironment names the setting for a non-default automount root,
 // for a Windows build that has to write /mnt/c-style paths for WSL.
-const WSLMountRootEnvironment = "WORKCOPY_WSL_MOUNT_ROOT"
+const WSLMountRootEnvironment = "PARAGIT_WSL_MOUNT_ROOT"
 
 // Render writes one native absolute path in the requested form. Paths that have
 // no equivalent in that form are returned unchanged.
@@ -280,13 +280,19 @@ func driveMountsFrom(mountInfo string) []driveMountEntry {
 }
 
 var (
-	quotedWindows = regexp.MustCompile(`(["'])([A-Za-z]:\\[^"']*)(["'])`)
+	quotedWindows = []*regexp.Regexp{
+		regexp.MustCompile(`(")([A-Za-z]:\\[^"]*)(")`),
+		regexp.MustCompile(`(')([A-Za-z]:\\[^']*)(')`),
+	}
 	// A bare path starts at the beginning of the text or after something that
 	// cannot be part of a word, so the P:\ in HTTP:\\host is not mistaken for a
 	// drive. RE2 has no lookbehind, so the preceding character is captured.
 	bareWindows = regexp.MustCompile(`(^|[^A-Za-z0-9_])([A-Za-z]:\\[^\s"'<>|]*)`)
-	quotedMount = regexp.MustCompile(`(["'])(/mnt/[A-Za-z](?:/[^"']*)?)(["'])`)
-	bareMount   = regexp.MustCompile(`(^|[^A-Za-z0-9_./])(/mnt/[A-Za-z](?:/[^\s"'<>|]*)?)`)
+	quotedMount = []*regexp.Regexp{
+		regexp.MustCompile(`(")(/mnt/[A-Za-z](?:/[^"]*)?)(")`),
+		regexp.MustCompile(`(')(/mnt/[A-Za-z](?:/[^']*)?)(')`),
+	}
+	bareMount = regexp.MustCompile(`(^|[^A-Za-z0-9_./])(/mnt/[A-Za-z](?:/[^\s"'<>|]*)?)`)
 )
 
 // trailingPunctuation is prose that follows a bare path in a sentence.
@@ -301,7 +307,8 @@ func RenderText(text string, form PathForm) string {
 
 func renderText(text string, form PathForm, env environment, mountRoot string) string {
 	convert := func(path string) string { return render(path, form, env, mountRoot) }
-	var quoted, bare *regexp.Regexp
+	var quoted []*regexp.Regexp
+	var bare *regexp.Regexp
 	switch {
 	case form == FormWSL && env.goos == "windows":
 		quoted, bare = quotedWindows, bareWindows
@@ -310,10 +317,12 @@ func renderText(text string, form PathForm, env environment, mountRoot string) s
 	default:
 		return text
 	}
-	text = quoted.ReplaceAllStringFunc(text, func(match string) string {
-		groups := quoted.FindStringSubmatch(match)
-		return groups[1] + convert(groups[2]) + groups[3]
-	})
+	for _, pattern := range quoted {
+		text = pattern.ReplaceAllStringFunc(text, func(match string) string {
+			groups := pattern.FindStringSubmatch(match)
+			return groups[1] + convert(groups[2]) + groups[3]
+		})
+	}
 	return bare.ReplaceAllStringFunc(text, func(match string) string {
 		groups := bare.FindStringSubmatch(match)
 		trimmed := strings.TrimRight(groups[2], trailingPunctuation)

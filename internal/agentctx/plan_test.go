@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/agents"
-	"workcopy/internal/fsops"
+	"paragit/internal/agents"
+	"paragit/internal/fsops"
 )
 
 func write(t *testing.T, root, name, body string) {
@@ -279,8 +279,13 @@ func TestDenyReasonAndContentReason(t *testing.T) {
 	}
 	for body, flagged := range map[string]bool{
 		"-----BEGIN RSA PRIVATE KEY-----\nabc": true, "AKIAABCDEFGHIJKLMNOP": true, "token: " + strings.Repeat("Ab1", 10): true,
-		"password = hunter2": false, "api_key = YOUR_API_KEY_HERE_REPLACE_ME": false, "Use ${TOKEN_VALUE_FROM_ENV_VARIABLE_HERE}": false,
-		"plain prose about tokens and keys": false, "a\x00b": true, "\xff\xfe": true,
+		`api_key = "live_prod_secret_9876543210abcdef" # token for your staging env`:         true,
+		`<add key="ApiKey" value="live_prod_secret_9876543210abcdef" />`:                     true,
+		`{"url":"https://mcp.example.internal","env":{"API_KEY":"live_prod_secret_987654"}}`: true,
+		"password = hunter2": false, "api_key = YOUR_API_KEY_HERE_REPLACE_ME": false,
+		"api_key = <insert-your-token-here>": false, "api_key = ${MY_SUPER_LONG_ENV_VAR_NAME}": false,
+		"Use ${TOKEN_VALUE_FROM_ENV_VARIABLE_HERE}": false,
+		"plain prose about tokens and keys":         false, "a\x00b": true, "\xff\xfe": true,
 	} {
 		if got := ContentReason([]byte(body)) != ""; got != flagged {
 			t.Errorf("ContentReason(%q) flagged=%v, want %v", body, got, flagged)

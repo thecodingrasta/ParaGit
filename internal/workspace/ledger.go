@@ -9,13 +9,13 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/storage"
+	"paragit/internal/storage"
 )
 
 // Storage classes. A file belongs to the first class that claims it, in this
 // order, so tracked source is never reported as build output.
 const (
-	classMetadata       storage.Class = "workcopy-metadata"
+	classMetadata       storage.Class = "paragit-metadata"
 	classSource         storage.Class = "source"
 	classAgentContext   storage.Class = "agent-context"
 	classDeclaredOutput storage.Class = "declared-output"
@@ -36,7 +36,7 @@ type StorageCache struct {
 // measured: it belongs to every lane that links it.
 type StorageMapping struct {
 	Path              string `json:"path"`
-	Target            string `json:"target"`
+	Target            string `json:"target" paragitPath:"absolute"`
 	Strategy          string `json:"strategy"`
 	SameVolumeAsLanes bool   `json:"sameVolumeAsLanes"`
 }
@@ -52,7 +52,7 @@ type ArtifactsLayout struct {
 // StorageReport is the read-only answer to "what does this lane cost".
 type StorageReport struct {
 	Lane      string            `json:"lane"`
-	Path      string            `json:"path"`
+	Path      string            `json:"path" paragitPath:"absolute"`
 	Account   storage.Account   `json:"account"`
 	Volume    storage.Volume    `json:"volume"`
 	Mappings  []StorageMapping  `json:"sharedMappings,omitempty"`
@@ -118,16 +118,16 @@ func (e *Engine) artifactsLayouts(opened *lane) []ArtifactsLayout {
 
 // classifier maps a lane-relative path to its storage class.
 func (l *lane) classifier(layouts []ArtifactsLayout) storage.Classifier {
-	contextFiles := l.contextSet()
+	contextFiles := l.contextFoldedSet()
 	return func(relative string) storage.Class {
 		switch {
-		case strings.HasPrefix(relative, ".workcopy/"):
+		case strings.HasPrefix(relative, ".paragit/") || (l.snapshot.Manifest.LocalGit && (relative == ".git" || strings.HasPrefix(relative, ".git/"))):
 			return classMetadata
 		}
 		if _, tracked := l.snapshot.Baseline.Files[relative]; tracked {
 			return classSource
 		}
-		if _, copied := contextFiles[relative]; copied {
+		if _, copied := contextFiles[foldCasePath(relative)]; copied {
 			return classAgentContext
 		}
 		if l.discardable(relative) {
@@ -171,7 +171,7 @@ func toolCaches(laneVolume storage.Volume) []StorageCache {
 // numbers are a point-in-time estimate while a build or an agent is writing.
 func (e *Engine) Storage(ctx context.Context, name string) (Report, error) {
 	report := Report{Command: "storage"}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		report.Workspace = e.missingView(name, err)
 		return report, err

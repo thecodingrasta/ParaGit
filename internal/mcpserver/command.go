@@ -10,17 +10,17 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"workcopy/internal/settings"
-	"workcopy/internal/workspace"
+	"paragit/internal/settings"
+	"paragit/internal/workspace"
 )
 
 // Command runs a local stdio server. stdout is exclusively MCP protocol data;
 // startup errors/help go to stderr.
 //
 // Every option can also be set once in the user's settings file or an
-// environment variable (see `workcopy settings`); a flag given here wins.
+// environment variable (see `paragit settings`); a flag given here wins.
 func Command(ctx context.Context, args []string, version string, stdin io.ReadCloser, stdout io.WriteCloser, stderr io.Writer) int {
-	flags := flag.NewFlagSet("workcopy mcp", flag.ContinueOnError)
+	flags := flag.NewFlagSet("paragit mcp", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	repo := flags.String("repo", "", "Optional default source checkout; tools can select other repositories")
 	root := flags.String("root", "", "Default storage parent; with --repo, its exact lane root. Tools can override")
@@ -28,7 +28,7 @@ func Command(ctx context.Context, args []string, version string, stdin io.ReadCl
 	maxLanes := flags.Int("max-lanes", 32, "Lane admission limit per repository/root; 0 disables the count limit")
 	reserve := flags.Uint64("reserve-mib", 2048, "Minimum free disk reserve in MiB (at least 2048)")
 	timeout := flags.Duration("tool-timeout", DefaultToolTimeout, "Per-call deadline for a tool (10s to 24h); raise it for very large repositories")
-	settingsFile := flags.String("settings", "", "Settings file; defaults to WORKCOPY_SETTINGS or the per-user workcopy.env")
+	settingsFile := flags.String("settings", "", "Settings file; defaults to PARAGIT_SETTINGS or the per-user paragit.env")
 	var rawTargets []string
 	flags.Func("allow-share-target", "Owner-approved existing dependency directory (repeatable)", func(value string) error {
 		rawTargets = append(rawTargets, value)
@@ -100,6 +100,7 @@ func Command(ctx context.Context, args []string, version string, stdin io.ReadCl
 			return 2
 		}
 	}
+	baseSettings := resolved
 	if *repo != "" {
 		engine, err = workspace.New(ctx, *repo, *root)
 		if err != nil {
@@ -110,13 +111,9 @@ func Command(ctx context.Context, args []string, version string, stdin io.ReadCl
 			fmt.Fprintln(stderr, "MCP settings:", layerErr)
 			return 2
 		} else if layered != resolved {
-			// The repository's own lane root and owner configuration apply unless
-			// a flag or environment variable already chose.
+			// The startup repository's own lane root and owner configuration apply
+			// to that engine without mutating process-global defaults for other repos.
 			resolved = layered
-			if err = resolved.ExportProcessEnvironment(os.LookupEnv, os.Setenv); err != nil {
-				fmt.Fprintln(stderr, "MCP settings:", err)
-				return 2
-			}
 			if resolved.Entry(settings.Root).Source == "project" {
 				*root = resolved.String(settings.Root)
 				if engine, err = workspace.New(ctx, *repo, *root); err != nil {
@@ -128,9 +125,9 @@ func Command(ctx context.Context, args []string, version string, stdin io.ReadCl
 				*config = resolved.String(settings.Config)
 			}
 		}
-		engine.Settings = resolved
+		engine.SetSettings(resolved)
 	}
-	server := New(engine, version, Options{Root: *root, MaxLanes: *maxLanes, ReserveBytes: *reserve << 20, ShareTargets: targets, ConfigPath: *config, ToolTimeout: *timeout, Settings: resolved})
+	server := New(engine, version, Options{Root: *root, MaxLanes: *maxLanes, ReserveBytes: *reserve << 20, ShareTargets: targets, ConfigPath: *config, ToolTimeout: *timeout, Settings: baseSettings})
 	if server.configErr != nil {
 		fmt.Fprintln(stderr, "MCP owner configuration:", server.configErr)
 		return 3

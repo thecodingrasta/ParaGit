@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
 )
 
 var solutionProject = regexp.MustCompile(`(?mi)^Project\("[^"]+"\)\s*=\s*"[^"]*",\s*"([^"]+\.(?:cs|fs|vb)proj)",`)
@@ -27,13 +28,13 @@ func (e *Engine) Solution(ctx context.Context, name, solution string, dryRun boo
 	if strings.ToLower(path.Ext(solution)) != ".sln" {
 		return report, model.Fail(2, "solution-format", "Solution filters currently accept .sln files")
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
 	if !dryRun {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
@@ -82,7 +83,7 @@ func (e *Engine) Solution(ctx context.Context, name, solution string, dryRun boo
 		return report, err
 	}
 	encoded = append(encoded, '\n')
-	filename := ".workcopy/views/selection-" + model.Hash(encoded)[:16] + ".slnf"
+	filename := ".paragit/views/selection-" + model.Hash(encoded)[:16] + ".slnf"
 	report.Plan = &Plan{Action: "solution", Files: []string{filename}, Effects: []string{"Generate a solution filter without rewriting the source solution"}}
 	report.Workspace = view(opened.snapshot)
 	if dryRun {
@@ -100,6 +101,6 @@ func (e *Engine) Solution(ctx context.Context, name, solution string, dryRun boo
 	} else {
 		return report, readErr
 	}
-	report.Message = "Solution filter: " + path.Join(opened.root.Path, filename) + "\nNo build was run; build-system imports and conditions are not evaluated."
+	report.Message = "Solution filter: " + filepath.Join(opened.root.Path, filepath.FromSlash(filename)) + "\nNo build was run; build-system imports and conditions are not evaluated."
 	return report, nil
 }

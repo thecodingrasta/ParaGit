@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	testfixture "workcopy/internal/testutil"
+	testfixture "paragit/internal/testutil"
 )
 
 func sharingFixture(t *testing.T) (*Engine, string, string) {
@@ -69,14 +69,76 @@ func TestSharedDependencyInputDriftIsVisible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(report.Warnings, "\n"), "stale") {
+	if !strings.Contains(strings.Join(report.Warnings, "\n"), "dependency impact could not be determined") {
 		t.Fatal("dependency compatibility drift was hidden")
+	}
+}
+
+func TestLegacySourceRegistrationDoesNotChangeSharedDependencyInputs(t *testing.T) {
+	repository := testfixture.NewRepository(t)
+	const before = `<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+<PropertyGroup><TargetFrameworkVersion>v4.8</TargetFrameworkVersion></PropertyGroup>
+<ItemGroup><Compile Include="Source.cs" /></ItemGroup>
+</Project>`
+	repository.Write("A/A.csproj", before)
+	repository.Write("A/Source.cs", "class Source {}\n")
+	repository.Write("A/packages.config", "<packages />")
+	repository.Commit("legacy project")
+	engine, err := New(t.Context(), repository.Path, filepath.Join(repository.Parent, "lanes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := engine.Create(t.Context(), "legacy", CreateOptions{AllowTempRoot: true, All: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(repository.Parent, "cache")
+	if err = os.Mkdir(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.Share(t.Context(), "legacy", "packages", cache, "fixture", true, false); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(report.Workspace.Path, "A", "A.csproj")
+	sourceOnly := strings.Replace(before, `<Compile Include="Source.cs" />`, `<!-- source registration --><Compile Include="Utilities\Renamed.cs" /><Compile Include="Extra.cs" />`, 1)
+	if err = os.WriteFile(project, []byte(sourceOnly), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if warnings, warnErr := engine.SharedWarnings(t.Context(), "legacy"); warnErr != nil || len(warnings) != 0 {
+		t.Fatalf("source registrations must not affect the mapping: %v %v", warnings, warnErr)
+	}
+	if err = os.WriteFile(project, []byte(strings.Replace(sourceOnly, "v4.8", "v4.7.2", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if warnings, warnErr := engine.SharedWarnings(t.Context(), "legacy"); warnErr != nil || !strings.Contains(strings.Join(warnings, "\n"), "A/A.csproj") {
+		t.Fatalf("the changed target framework must be reported: %v %v", warnings, warnErr)
+	}
+}
+
+func TestLegacyDependencyProjectionRefusesDecodedMSBuildExpressions(t *testing.T) {
+	for _, item := range []string{
+		`<PackageReference Include="&#64;(Compile->'%(Filename)')" Version="1.0" />`,
+		`<PackageReference Include="package" Version="1.0"><PrivateAssets>&#64;( Compile )</PrivateAssets></PackageReference>`,
+		`<PackageReference Include="package" Version="$([System.String]::Copy('1.0'))" />`,
+		`<EmbeddedResource Include="%(Compile.Filename).resx" />`,
+	} {
+		project := `<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup><Compile Include="Source.cs" />` + item + `</ItemGroup></Project>`
+		if _, safe := legacyProjectFingerprint([]byte(project)); safe {
+			t.Fatalf("evaluated dependency input was treated as statically safe: %s", item)
+		}
+	}
+	base := `<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup><Compile Include="Properties\Resources.Designer.cs"><AutoGen>True</AutoGen><DependentUpon>Resources.resx</DependentUpon></Compile></ItemGroup></Project>`
+	withExtra := `<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup><Compile Include="Properties\Resources.Designer.cs"><AutoGen>True</AutoGen><DependentUpon>Resources.resx</DependentUpon></Compile><Compile Include="Extra.cs" /></ItemGroup></Project>`
+	f1, ok1 := legacyProjectFingerprint([]byte(base))
+	f2, ok2 := legacyProjectFingerprint([]byte(withExtra))
+	if !ok1 || !ok2 || f1 != f2 {
+		t.Fatalf("Designer.cs metadata broke fingerprint stability: ok=(%v,%v) f=(%q,%q)", ok1, ok2, f1, f2)
 	}
 }
 
 func TestShareDryRunDoesNotWriteMetadataOrCreateLink(t *testing.T) {
 	engine, lane, cache := sharingFixture(t)
-	manifest := filepath.Join(lane, ".workcopy", "manifest.json")
+	manifest := filepath.Join(lane, ".paragit", "manifest.json")
 	before, err := os.ReadFile(manifest)
 	if err != nil {
 		t.Fatal(err)

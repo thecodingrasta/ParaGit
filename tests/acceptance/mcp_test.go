@@ -10,20 +10,157 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"workcopy/internal/mcpserver"
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
+	"paragit/internal/mcpserver"
+	"paragit/internal/model"
+	"paragit/internal/state"
+	"paragit/internal/testutil"
 )
 
 func startMCP(t *testing.T, repo, root string) *mcp.ClientSession {
 	t.Helper()
 	return startMCPArgs(t, "--repo", repo, "--root", root, "--max-lanes", "5")
+}
+
+func TestMCPCreateToolDeadlineLeavesRecoverableJournal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the deterministic Git pipe gate uses a Unix executable script")
+	}
+	repo := testutil.NewRepository(t)
+	repo.Write(".gitattributes", "* text eol=crlf\n")
+	repo.Write("A/A.csproj", "<Project/>\n")
+	repo.Write("A/source.txt", "first\nsecond\n")
+	repo.Commit("deadline fixture")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(repo.Parent, "lanes")
+	gate := filepath.Join(repo.Parent, "cat-file-reached-journal")
+	journal := filepath.Join(root, "deadline", state.JournalPath)
+	steadyGate := filepath.Join(repo.Parent, "existing-lane-reached-journal")
+	steadyJournal := filepath.Join(root, "steady", state.JournalPath)
+	armSteady := filepath.Join(repo.Parent, "arm-existing-lane")
+	shim := filepath.Join(repo.Parent, "git-deadline-fixture")
+	const script = `#!/bin/sh
+case " $* " in
+    *" cat-file --batch "*)
+        if { [ -f "$WC_TEST_JOURNAL" ] && mkdir "$WC_TEST_GATE" 2>/dev/null; } ||
+           { [ -f "$WC_TEST_ARM_STEADY" ] && [ -f "$WC_TEST_STEADY_JOURNAL" ] && mkdir "$WC_TEST_STEADY_GATE" 2>/dev/null; }; then
+            while IFS= read -r object; do :; done
+            exit 0
+        fi
+        ;;
+esac
+exec "$WC_TEST_REAL_GIT" "$@"
+`
+	if err = os.WriteFile(shim, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PARAGIT_GIT", shim)
+	t.Setenv("WC_TEST_REAL_GIT", realGit)
+	t.Setenv("WC_TEST_JOURNAL", journal)
+	t.Setenv("WC_TEST_GATE", gate)
+	t.Setenv("WC_TEST_ARM_STEADY", armSteady)
+	t.Setenv("WC_TEST_STEADY_JOURNAL", steadyJournal)
+	t.Setenv("WC_TEST_STEADY_GATE", steadyGate)
+	session := startMCPArgs(t, "--repo", repo.Path, "--root", root, "--tool-timeout", "10s")
+	peer := startMCP(t, repo.Path, root)
+	create := func(name string) mcpserver.Create {
+		return mcpserver.Create{
+			Mutation: mcpserver.Mutation{Lane: mcpserver.Lane{Name: name}},
+			Projects: []string{"A"}, AllowTempRoot: true,
+		}
+	}
+	mcpCall(t, peer, "create", create("steady"), 0)
+	type reply struct {
+		result *mcp.CallToolResult
+		err    error
+	}
+	done := make(chan reply, 1)
+	go func() {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name:      "paragit_create",
+			Arguments: create("deadline"),
+		})
+		done <- reply{result, err}
+	}()
+	watch, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err = os.Stat(gate); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case response := <-done:
+			t.Fatalf("create returned before the journalled Git read: %+v, %v", response.result, response.err)
+		case <-watch.Done():
+			t.Fatal("create did not reach the journalled Git read")
+		case <-ticker.C:
+		}
+	}
+	mcpCall(t, peer, "status", map[string]any{"name": "steady"}, 0)
+	busy := mcpCall(t, peer, "recover", map[string]any{"name": "deadline", "dryRun": false}, 3)
+	if busy.Error == nil || busy.Error.Code != "workspace-busy" {
+		t.Fatalf("a competing process did not observe the writer lock: %+v", busy)
+	}
+	response := <-done
+	if response.err != nil {
+		t.Fatal(response.err)
+	}
+	body, err := json.Marshal(response.result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out mcpserver.Output
+	if err = json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ExitCode != 3 {
+		t.Fatalf("deadline exit: %+v", out)
+	}
+	if out.Error == nil || out.Error.Code != "cancelled" || !strings.Contains(out.Error.Suggestion, "paragit_recover") ||
+		out.Report == nil || out.Report.Workspace == nil || out.Report.Workspace.Phase != "creating" {
+		t.Fatalf("deadline did not describe recoverable work: %+v", out)
+	}
+	if _, err = os.Stat(journal); err != nil {
+		t.Fatalf("deadline discarded the journal: %v", err)
+	}
+	mcpCall(t, session, "recover", map[string]any{"name": "deadline", "dryRun": false}, 0)
+	mcpCall(t, peer, "status", map[string]any{"name": "steady"}, 0)
+	result, err := os.ReadFile(filepath.Join(root, "deadline", "A", "source.txt"))
+	if err != nil || string(result) != "first\r\nsecond\r\n" {
+		t.Fatalf("recovery wrote %q: %v", result, err)
+	}
+
+	repo.Write("A/source.txt", "advanced\n")
+	repo.Commit("advance existing lane")
+	if err = os.WriteFile(armSteady, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	steady := map[string]any{"name": "steady", "dryRun": false}
+	syncResult := mcpCall(t, session, "sync", steady, 3)
+	if syncResult.Error == nil || syncResult.Error.Code != "cancelled" {
+		t.Fatalf("existing-lane timeout lost its cancellation: %+v", syncResult)
+	}
+	if _, err = os.Stat(steadyGate); err != nil {
+		t.Fatalf("sync did not block after persisting its journal: %v", err)
+	}
+	mcpCall(t, peer, "recover", steady, 0)
+	result, err = os.ReadFile(filepath.Join(root, "steady", "A", "source.txt"))
+	if err != nil || string(result) != "advanced\r\n" {
+		t.Fatalf("sync recovery wrote %q: %v", result, err)
+	}
 }
 
 func startMCPArgs(t *testing.T, args ...string) *mcp.ClientSession {
@@ -37,7 +174,7 @@ func startMCPCommand(t *testing.T, cmd *exec.Cmd) *mcp.ClientSession {
 	t.Cleanup(cancel)
 	recordCommand("mcp")
 	cmd.Stderr = os.Stderr
-	client := mcp.NewClient(&mcp.Implementation{Name: "workcopy-acceptance", Version: "1"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "paragit-acceptance", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +196,7 @@ func TestPluginUninstallPreservesUnmergedLanes(t *testing.T) {
 			host := filepath.Join(r.Parent, "host-owned-plugin")
 			install := filepath.Join(host, "install")
 			data := filepath.Join(host, "data")
-			filename := filepath.Join("..", "..", "agent-distribution", "workcopy", filepath.FromSlash(config))
+			filename := filepath.Join("..", "..", "agent-distribution", "paragit", filepath.FromSlash(config))
 			body, err := os.ReadFile(filename)
 			if err != nil {
 				t.Fatal(err)
@@ -73,8 +210,8 @@ func TestPluginUninstallPreservesUnmergedLanes(t *testing.T) {
 			if err := json.Unmarshal(body, &manifest); err != nil {
 				t.Fatal(err)
 			}
-			server := manifest.MCPServers["workcopy"]
-			if server.Command != "workcopy" || len(server.Args) == 0 || server.Args[0] != "mcp" {
+			server := manifest.MCPServers["paragit"]
+			if server.Command != "paragit" || len(server.Args) == 0 || server.Args[0] != "mcp" {
 				t.Fatalf("unexpected stdio configuration: %+v", server)
 			}
 			launch := func() *mcp.ClientSession {
@@ -202,7 +339,12 @@ func mcpCall(t *testing.T, session *mcp.ClientSession, tool string, args any, wa
 			}
 		}
 	}
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "workcopy_" + tool, Arguments: args})
+	return mcpCallExact(t, session, tool, args, want)
+}
+
+func mcpCallExact(t *testing.T, session *mcp.ClientSession, tool string, args any, want int) mcpserver.Output {
+	t.Helper()
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "paragit_" + tool, Arguments: args})
 	if err != nil {
 		t.Fatalf("%s: %v", tool, err)
 	}
@@ -348,7 +490,7 @@ func TestMCPThreeWorkersValidateAndHandOffReviews(t *testing.T) {
 	if r.Git("rev-parse", "HEAD") != expectedHead || r.Git("ls-files", "--stage") != expectedIndex {
 		t.Fatal("MCP changed original HEAD or index")
 	}
-	t.Logf("three retained reviews: allocated file bytes %d; complete scenario allocation %d", measureAllocated(t, filepath.Join(root, ".workcopy-reviews")), measureAllocated(t, r.Parent))
+	t.Logf("three retained reviews: allocated file bytes %d; complete scenario allocation %d", measureAllocated(t, filepath.Join(root, ".paragit-reviews")), measureAllocated(t, r.Parent))
 	if allocated := measureAllocated(t, r.Parent); allocated > 32<<20 {
 		t.Fatalf("scenario exceeds 32 MiB allocated fixture budget: %d", allocated)
 	}
@@ -427,7 +569,7 @@ func logLaneStorage(t *testing.T, root string, count int) {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(relative, "/.workcopy/") || strings.HasPrefix(relative, ".workcopy-") {
+		if strings.Contains(relative, "/.paragit/") || strings.HasPrefix(relative, ".paragit-") {
 			metadata += n
 		} else {
 			source += n
@@ -445,7 +587,7 @@ func logLaneStorage(t *testing.T, root string, count int) {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() && (entry.Name() == ".workcopy" || strings.HasPrefix(entry.Name(), ".workcopy-")) {
+		if entry.IsDir() && (entry.Name() == ".paragit" || strings.HasPrefix(entry.Name(), ".paragit-")) {
 			return filepath.SkipDir
 		}
 		if !entry.Type().IsRegular() {
@@ -514,4 +656,37 @@ func TestMCPLegacyClientAndProtocolOnlyStdout(t *testing.T) {
 	if !scanner.Scan() || !json.Valid(scanner.Bytes()) {
 		t.Fatal("stdout contained non-protocol data")
 	}
+}
+
+func TestMCPAdmissionLimitsAndTempRootRefusal(t *testing.T) {
+	t.Parallel()
+	r := testutil.NewRepository(t)
+	r.Write("src/file.txt", "base\n")
+	r.Commit("base")
+
+	// Temp root refusal over MCP without allowTempRoot=true.
+	tempRoot := filepath.Join(t.TempDir(), "temp-lanes")
+	defaultSess := startMCPArgs(t, "--repo", r.Path, "--root", tempRoot)
+	refusedTemp := mcpCallExact(t, defaultSess, "create", map[string]any{"name": "t1", "projects": []string{"src"}, "dryRun": false}, 3)
+	if refusedTemp.Error == nil || refusedTemp.Error.Code != "temp-work-root-refused" {
+		t.Fatalf("expected temp-work-root-refused, got %+v", refusedTemp.Error)
+	}
+
+	// Max-lanes enforcement.
+	root := filepath.Join(r.Parent, "lanes")
+	limited := startMCPArgs(t, "--repo", r.Path, "--root", root, "--max-lanes", "1")
+	mcpCall(t, limited, "create", map[string]any{"name": "l1", "projects": []string{"src"}, "dryRun": false}, 0)
+	overLimit := mcpCall(t, limited, "create", map[string]any{"name": "l2", "projects": []string{"src"}, "dryRun": false}, 3)
+	if overLimit.Error == nil || overLimit.Error.Code != "lane-limit" {
+		t.Fatalf("expected lane-limit, got %+v", overLimit.Error)
+	}
+
+	// Reserve-mib enforcement: new creates fail, while recover (exit 4 no-op) and destroy stay available.
+	tight := startMCPArgs(t, "--repo", r.Path, "--root", root, "--reserve-mib", "1073741824")
+	overBudget := mcpCall(t, tight, "create", map[string]any{"name": "l2", "projects": []string{"src"}, "dryRun": false}, 3)
+	if overBudget.Error == nil || overBudget.Error.Code != "disk-budget" {
+		t.Fatalf("expected disk-budget, got %+v", overBudget.Error)
+	}
+	mcpCall(t, tight, "recover", map[string]any{"name": "l1", "dryRun": false}, 4)
+	mcpCall(t, tight, "destroy", map[string]any{"name": "l1", "dryRun": false}, 0)
 }

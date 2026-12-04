@@ -11,16 +11,16 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/eol"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/eol"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
 
 func (e *Engine) mergeText(ctx context.Context, base, local, upstream []byte) ([]byte, bool, error) {
 	if bytes.ContainsRune(base, 0) || bytes.ContainsRune(local, 0) || bytes.ContainsRune(upstream, 0) {
 		return nil, false, nil
 	}
-	directory, err := os.MkdirTemp("", "workcopy-merge-")
+	directory, err := os.MkdirTemp("", "paragit-merge-")
 	if err != nil {
 		return nil, false, err
 	}
@@ -51,13 +51,13 @@ func (e *Engine) mergeText(ctx context.Context, base, local, upstream []byte) ([
 }
 func (e *Engine) Sync(ctx context.Context, name string, dryRun bool) (Report, error) {
 	report := Report{Command: "sync"}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
 	if !dryRun {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
@@ -79,15 +79,21 @@ func (e *Engine) Sync(ctx context.Context, name string, dryRun bool) (Report, er
 		report.ExitCode = 4
 		report.Message = "The selected upstream snapshot has not changed."
 		if !dryRun && e.contextPolicy().RefreshOnSync {
+			beforeGen := opened.snapshot.Manifest.Generation
 			e.syncContext(ctx, opened, &report)
+			if opened.snapshot.Manifest.Generation != beforeGen {
+				report.ExitCode = 0
+				report.Generation = opened.snapshot.Manifest.Generation
+				report.Workspace = view(opened.snapshot)
+			}
 		}
 		return report, nil
 	}
-	tree, err := e.Repository.Tree(ctx, commit)
+	tree, err := e.selectedTree(ctx, commit, opened.snapshot.Manifest.Selection)
 	if err != nil {
 		return report, err
 	}
-	names, err := validateTree(tree, opened.snapshot.Manifest.Selection, false)
+	names, err := e.validateTree(tree, opened.snapshot.Manifest.Selection, false)
 	if err != nil {
 		return report, err
 	}
@@ -144,16 +150,21 @@ func (e *Engine) Sync(ctx context.Context, name string, dryRun bool) (Report, er
 		up := model.FileVersion{Kind: model.Missing}
 		var upBody []byte
 		if entry, ok := tree[filename]; ok {
-			if base.ObjectID == entry.ObjectID && base.Exists() {
+			rule := plan.rule(filename)
+			sameBlob := base.ObjectID == entry.ObjectID && base.Exists()
+			if sameBlob && base.Kind == model.Symlink && entry.Mode == 0120000 {
 				up = base
+			} else if sameBlob && base.Kind == model.Regular && (entry.Mode == 0100644 || entry.Mode == 0100755) && (base.Large() || base.Eol == rule) {
+				up = base
+				up.Mode = entry.Mode & 0777
 			} else {
-				up, upBody, readErr = entryVersionFrom(reader, entry, plan.rule(filename))
+				up, upBody, readErr = entryVersionFrom(reader, entry, rule)
 				if readErr != nil {
 					return report, readErr
 				}
 			}
 		}
-		if up.Equal(base) {
+		if up.Equal(base) && up.Eol == base.Eol {
 			// Upstream did not change this path, so the lane file is irrelevant
 			// here and is not read. This keeps sync proportional to the change.
 			continue
@@ -166,16 +177,22 @@ func (e *Engine) Sync(ctx context.Context, name string, dryRun bool) (Report, er
 		conflict := false
 		reason := "both sides changed"
 		switch {
-		case up.Equal(base):
-			continue
 		case local.Equal(base):
 			desired = up
 			body = upBody
+		case local.Kind == model.Regular && up.Kind == model.Regular && (local.Eol == eol.Raw) != (up.Eol == eol.Raw):
+			conflict = true
+			reason = "local changes overlap a change in upstream line-ending normalization"
+		case up.Equal(base):
+			// Both versions normalize text in the same way. Keep the local bytes
+			// and adopt the new checkout token for subsequent writes.
 		case local.Equal(up):
-			// Nothing is written, so the file keeps the form it already has. Keep
-			// reading it as text if it was, even if the rule for it has changed.
-			if up.Eol == eol.Raw {
-				up.Eol = local.Eol
+			// The existing file already describes the accepted upstream version.
+		case base.Kind == model.Regular && local.Kind == model.Regular && up.Kind == model.Regular && base.ObjectID == up.ObjectID && base.Eol == up.Eol && !local.Large():
+			// An upstream mode change is independent of an inline local edit,
+			// including edits to binary files that cannot be text-merged.
+			if local.Mode == base.Mode {
+				desired.Mode = up.Mode
 			}
 		case base.Large() || local.Large() || up.Large():
 			// A file too large to hold is never text-merged. If only one side
@@ -228,7 +245,7 @@ func (e *Engine) Sync(ctx context.Context, name string, dryRun bool) (Report, er
 			continue
 		}
 		next.Baseline.Files[filename] = up
-		if !local.Equal(desired) {
+		if !local.Equal(desired) || local.Equal(base) && local.Eol != desired.Eol {
 			if desired.Exists() && desired.ObjectID == "" {
 				// Merged and resolved content exists only here; Git-sourced
 				// content is read from Git when the transaction is applied.
@@ -257,10 +274,10 @@ func (e *Engine) Sync(ctx context.Context, name string, dryRun bool) (Report, er
 			return report, err
 		}
 	}
-	if err = tx.Prepare(); err != nil {
+	if err = tx.Prepare(ctx); err != nil {
 		return report, err
 	}
-	if err = tx.Apply(); err != nil {
+	if err = tx.Apply(ctx); err != nil {
 		return report, err
 	}
 	opened.snapshot = next
@@ -292,6 +309,8 @@ func (e *Engine) syncContext(ctx context.Context, opened *lane, report *Report) 
 		return
 	}
 	report.AgentContext = result
+	report.Generation = opened.snapshot.Manifest.Generation
+	report.Workspace = view(opened.snapshot)
 	if len(result.Added)+len(result.Updated)+len(result.Removed) > 0 {
 		report.Message += " " + contextOutcome(result, "Agent context refreshed")
 	}

@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"workcopy/internal/eol"
+	"paragit/internal/eol"
+	"paragit/internal/model"
 )
 
 // checkoutPlan answers, for committed paths, how Git itself would write them
@@ -28,7 +29,7 @@ func (p *checkoutPlan) blobToken(name string, blob []byte) string {
 }
 
 // checkoutPlan reads attributes at the pinned commit (never the dirty working
-// tree) and refuses paths that need filters Workcopy does not execute.
+// tree) and refuses paths that need filters ParaGit does not execute.
 func (e *Engine) checkoutPlan(ctx context.Context, commit string, names []string) (*checkoutPlan, error) {
 	return e.attributePlan(ctx, commit, names, true)
 }
@@ -55,7 +56,7 @@ func (e *Engine) attributePlan(ctx context.Context, commit string, names []strin
 	for n := 0; n+2 < len(fields); n += 3 {
 		path, attribute, value := string(fields[n]), string(fields[n+1]), string(fields[n+2])
 		if strict && (attribute == "filter" || attribute == "working-tree-encoding" || attribute == "ident") && value != "unset" && value != "unspecified" {
-			return nil, fmt.Errorf("selected path %s requires unsupported attribute %s=%s; external filters and encodings are not executed", path, attribute, value)
+			return nil, model.Fail(3, "unsupported-attribute", fmt.Sprintf("Selected path %s requires unsupported attribute %s=%s; external filters, working-tree-encoding and ident are not executed. Nothing was created. Leave the affected directory out with --project or a profile, or remove the attribute.", path, attribute, value))
 		}
 		current := plan.attrs[path]
 		switch attribute {

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
-// These tests cover what Workcopy must refuse, and how. Every refusal is a
+// These tests cover what ParaGit must refuse, and how. Every refusal is a
 // stable exit code and error code that says what to do, never a raw Git or OS
 // message, and it happens before any lane directory, registration or pinned ref
 // exists. Where a workaround is offered in the message, the test proves it.
@@ -27,7 +27,7 @@ func errorOf(t *testing.T, stdout string) (string, string) {
 }
 
 // assertNothingCreated proves a refused command left no lane, registration or
-// pinned ref. The lane root may exist (Workcopy locks it first) but must hold
+// pinned ref. The lane root may exist (ParaGit locks it first) but must hold
 // no lane directory and no registration.
 func assertNothingCreated(t *testing.T, repository, root string) {
 	t.Helper()
@@ -36,16 +36,16 @@ func assertNothingCreated(t *testing.T, repository, root string) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() != ".workcopy-registry" {
+		if entry.Name() != ".paragit-registry" {
 			t.Errorf("refused command left %s in the lane root", entry.Name())
 		}
 	}
-	registrations, _ := filepath.Glob(filepath.Join(root, ".workcopy-registry", "*.json"))
+	registrations, _ := filepath.Glob(filepath.Join(root, ".paragit-registry", "*.json"))
 	if len(registrations) != 0 {
 		t.Errorf("refused command left registrations: %v", registrations)
 	}
 	if repository != "" {
-		if pins := gitText(t, repository, "for-each-ref", "refs/workcopy"); pins != "" {
+		if pins := gitText(t, repository, "for-each-ref", "refs/paragit"); pins != "" {
 			t.Errorf("refused command left pinned refs:\n%s", pins)
 		}
 	}
@@ -102,7 +102,7 @@ func TestSubmodulesAreRefusedUnlessLeftOutOfTheSelection(t *testing.T) {
 	library.Write("lib.txt", "library\n")
 	library.Commit("library")
 	r := testutil.NewRepository(t)
-	r.Write(".workcopy.json", `{"schemaVersion":1,"projects":[{"id":"app","path":"app"}]}`)
+	r.Write(".paragit.json", `{"schemaVersion":1,"projects":[{"id":"app","path":"app"}]}`)
 	r.Write("app/main.txt", "main\n")
 	r.Commit("app")
 	r.Git("-c", "protocol.file.allow=always", "submodule", "add", "-q", library.Path, "vendor/library")
@@ -117,7 +117,7 @@ func TestSubmodulesAreRefusedUnlessLeftOutOfTheSelection(t *testing.T) {
 	assertNothingCreated(t, r.Path, root)
 
 	created := laneReport(t, r.Path, nil, 0, "create", "app-only", "--project", "app", "--root", root)
-	assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"app/main.txt": "main\n", ".workcopy.json": "*", ".gitmodules": "*"})
+	assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"app/main.txt": "main\n", ".paragit.json": "*", ".gitmodules": "*"})
 	laneReport(t, created.Workspace.Path, nil, 0, "destroy")
 }
 
@@ -129,7 +129,7 @@ func assertLaneMirrorsCommitSubset(t *testing.T, lane string, expected map[strin
 	_ = filepath.WalkDir(lane, func(path string, entry os.DirEntry, err error) error {
 		relative, _ := filepath.Rel(lane, path)
 		relative = filepath.ToSlash(relative)
-		if err != nil || relative == ".workcopy" {
+		if err != nil || relative == ".paragit" {
 			return filepath.SkipDir
 		}
 		if entry.IsDir() {
@@ -153,7 +153,7 @@ func TestUnportableTrackedPathsAreRefusedBeforeAnythingIsWritten(t *testing.T) {
 	bad := []string{
 		"con.txt", "aux", "NUL.md", "lpt1", "a:b.txt", "trail.", "dir./x.txt", "sp ace /x.txt",
 		"q?.txt", "star*.txt", "lt<.txt", "pipe|.txt", `back\slash.txt`,
-		".git/hooks/post-checkout", "nested/.GIT/config", "GIT~1/config", "nested/.workcopy/state",
+		".git/hooks/post-checkout", "nested/.GIT/config", "GIT~1/config", "nested/.paragit/state",
 	}
 	for _, name := range bad {
 		name := name
@@ -161,7 +161,7 @@ func TestUnportableTrackedPathsAreRefusedBeforeAnythingIsWritten(t *testing.T) {
 			t.Parallel()
 			r := testutil.NewRepository(t)
 			commitRawEntries(t, r, []rawEntry{
-				{"100644", ".workcopy.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"}]}`},
+				{"100644", ".paragit.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"}]}`},
 				{"100644", "ok/fine.txt", "fine\n"},
 				{"100644", "bad/" + name, "must never be written\n"},
 			}, false)
@@ -175,7 +175,7 @@ func TestUnportableTrackedPathsAreRefusedBeforeAnythingIsWritten(t *testing.T) {
 
 			// The advertised workaround: select only the portable project.
 			created := laneReport(t, r.Path, nil, 0, "create", "l2", "--project", "ok", "--root", root)
-			assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"ok/fine.txt": "fine\n", ".workcopy.json": "*"})
+			assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"ok/fine.txt": "fine\n", ".paragit.json": "*"})
 			laneReport(t, created.Workspace.Path, nil, 0, "destroy", "--force")
 		})
 	}
@@ -250,7 +250,7 @@ func TestUnsafeSymbolicLinksAreRefusedBeforeAnythingIsWritten(t *testing.T) {
 		"backslash":          `..\..\outside`,
 		"into git metadata":  ".git/config",
 		"reserved device":    "docs/con",
-		"through workcopy":   ".workcopy/manifest.json",
+		"through paragit":    ".paragit/manifest.json",
 		"trailing dot parts": "docs/trail./x",
 	} {
 		name, target := name, target
@@ -277,7 +277,7 @@ func TestTrackedSymbolicLinksWithoutPrivilegeFailBeforeWriting(t *testing.T) {
 	}
 	r := testutil.NewRepository(t)
 	commitRawEntries(t, r, []rawEntry{
-		{"100644", ".workcopy.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"}]}`},
+		{"100644", ".paragit.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"}]}`},
 		{"100644", "ok/fine.txt", "fine\n"},
 		{"100644", "linked/target.txt", "t\n"},
 		{"120000", "linked/link", "target.txt"},
@@ -290,7 +290,7 @@ func TestTrackedSymbolicLinksWithoutPrivilegeFailBeforeWriting(t *testing.T) {
 	}
 	assertNothingCreated(t, r.Path, root)
 	created := laneReport(t, r.Path, nil, 0, "create", "l2", "--project", "ok", "--root", root)
-	assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"ok/fine.txt": "fine\n", ".workcopy.json": "*"})
+	assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"ok/fine.txt": "fine\n", ".paragit.json": "*"})
 	laneReport(t, created.Workspace.Path, nil, 0, "destroy", "--force")
 }
 
@@ -300,7 +300,7 @@ func TestLaneNamesCannotEscapeTheRootOrBeNonPortable(t *testing.T) {
 	plainFiles(r)
 	r.Commit("base")
 	root := filepath.Join(r.Parent, "lanes")
-	for _, name := range []string{"..", ".", "../evil", `..\evil`, "a/b", `a\b`, "con", "CON", "nul", "aux.txt", "com1", "lane.", "lane ", "a:b", ".git", ".workcopy-registry", "名前", "with space", strings.Repeat("x", 65), "-", "_lane"} {
+	for _, name := range []string{"..", ".", "../evil", `..\evil`, "a/b", `a\b`, "con", "CON", "nul", "aux.txt", "com1", "lane.", "lane ", "a:b", ".git", ".paragit-registry", "名前", "with space", strings.Repeat("x", 65), "-", "_lane"} {
 		stdout, _, code := run(t, r.Path, nil, "create", name, "--all", "--root", root, "--json")
 		if code != 2 {
 			t.Errorf("name %q: want exit 2, got %d: %s", name, code, stdout)
@@ -314,7 +314,7 @@ func TestLaneNamesCannotEscapeTheRootOrBeNonPortable(t *testing.T) {
 	entries, _ := os.ReadDir(r.Parent)
 	for _, entry := range entries {
 		switch entry.Name() {
-		case "repository", "lanes", ".workcopy-fixture-owner":
+		case "repository", "lanes", ".paragit-fixture-owner":
 		default:
 			t.Errorf("a refused name created %s beside the repository", entry.Name())
 		}
@@ -416,6 +416,7 @@ func TestMCPRefusalsMatchTheCommandLine(t *testing.T) {
 		{"not a repository", notRepository, "l1", "src", 3, "not-a-repository"},
 		{"unportable tracked path", reserved.Path, "l1", "bad", 3, "unportable-source-path"},
 		{"unsafe tracked link", links.Path, "l1", "bad", 3, "unsafe-source-link"},
+		{"unsupported attribute", attrRepo(t), "l1", "bad", 3, "unsupported-attribute"},
 		{"reserved lane name", good.Path, "nul", "src", 2, "invalid-name"},
 		{"lane name escaping the root", good.Path, "../evil", "src", 2, "invalid-name"},
 		{"whole repository is not a selector", good.Path, "l1", ".", 2, "invalid-selection"},
@@ -440,21 +441,76 @@ func TestOversizedFilesAreRefusedUnlessLeftOutOfTheSelection(t *testing.T) {
 	// The limit is the owner's setting (default 2 GiB; large_files_test.go covers
 	// files well over the old fixed 64 MiB). The smallest allowed value makes a
 	// real refusal cheap to produce.
-	limit := []string{"WORKCOPY_MAX_FILE_MIB=64"}
+	limit := []string{"PARAGIT_MAX_FILE_MIB=64"}
 	r := testutil.NewRepository(t)
 	commitRawEntries(t, r, []rawEntry{
-		{"100644", ".workcopy.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"}]}`},
+		{"100644", ".paragit.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"}]}`},
 		{"100644", "ok/fine.txt", "fine\n"},
 		{"100644", "assets/huge.bin", string(xorshiftBytes(65 << 20))},
 	}, false)
 	root := filepath.Join(r.Parent, "lanes")
 	stdout, _, code := run(t, r.Path, limit, "create", "l1", "--all", "--root", root, "--json")
 	errorCodeValue, message := errorOf(t, stdout)
-	if code != 3 || errorCodeValue != "unsupported-source-entry" || !strings.Contains(message, "64 MiB") || !strings.Contains(message, "WORKCOPY_MAX_FILE_MIB") || !strings.Contains(message, "assets/huge.bin") || strings.Contains(message, "submodule") {
+	if code != 3 || errorCodeValue != "unsupported-source-entry" || !strings.Contains(message, "64 MiB") || !strings.Contains(message, "PARAGIT_MAX_FILE_MIB") || !strings.Contains(message, "assets/huge.bin") || strings.Contains(message, "submodule") {
 		t.Fatalf("an oversized file must be named with the limit and not confused with a submodule: %d %s", code, stdout)
 	}
 	assertNothingCreated(t, r.Path, root)
 	created := laneReport(t, r.Path, limit, 0, "create", "l2", "--project", "ok", "--root", root)
-	assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"ok/fine.txt": "fine\n", ".workcopy.json": "*"})
+	assertLaneMirrorsCommitSubset(t, created.Workspace.Path, map[string]string{"ok/fine.txt": "fine\n", ".paragit.json": "*"})
 	laneReport(t, created.Workspace.Path, nil, 0, "destroy", "--force")
+}
+
+func attrRepo(t *testing.T) string {
+	t.Helper()
+	r := testutil.NewRepository(t)
+	r.Write(".paragit.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"},{"id":"bad","path":"bad"}]}`)
+	r.Write(".gitattributes", "bad/*.bin filter=lfs\n")
+	r.Write("ok/fine.txt", "fine\n")
+	r.Write("bad/blob.bin", "oid sha256:00\n")
+	r.Commit("unsupported filter attribute")
+	return r.Path
+}
+
+func TestTempWorkRootAndUnsupportedAttributesAreRefusedWithWorkarounds(t *testing.T) {
+	t.Parallel()
+	r := testutil.NewRepository(t)
+	r.Write("src/file.txt", "ok\n")
+	r.Commit("base")
+	tempRoot := filepath.Join(t.TempDir(), "lanes")
+	stdout, _, code := runExact(t, r.Path, nil, "create", "l1", "--all", "--root", tempRoot, "--json")
+	errorCodeValue, _ := errorOf(t, stdout)
+	if code != 3 || errorCodeValue != "temp-work-root-refused" {
+		t.Fatalf("temp work root without --allow-temp-root: want exit 3 temp-work-root-refused, got %d %s", code, stdout)
+	}
+	assertNothingCreated(t, r.Path, tempRoot)
+	created := laneReport(t, r.Path, nil, 0, "create", "l1", "--all", "--root", tempRoot, "--allow-temp-root")
+	laneReport(t, created.Workspace.Path, nil, 0, "destroy")
+
+	for name, attrLine := range map[string]string{
+		"filter":                "bad/*.bin filter=lfs\n",
+		"working-tree-encoding": "bad/*.utf16 working-tree-encoding=UTF-16LE\n",
+		"ident":                 "bad/*.id ident\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := testutil.NewRepository(t)
+			repo.Write(".paragit.json", `{"schemaVersion":1,"projects":[{"id":"ok","path":"ok"},{"id":"bad","path":"bad"}]}`)
+			repo.Write(".gitattributes", attrLine)
+			repo.Write("ok/fine.txt", "fine\n")
+			repo.Write("bad/item.bin", "b\n")
+			repo.Write("bad/item.utf16", "u\n")
+			repo.Write("bad/item.id", "$Id$\n")
+			repo.Commit(name)
+			root := filepath.Join(repo.Parent, "lanes")
+			out, _, exitCode := run(t, repo.Path, nil, "create", "l1", "--all", "--root", root, "--json")
+			errCode, _ := errorOf(t, out)
+			if exitCode != 3 || errCode != "unsupported-attribute" {
+				t.Fatalf("%s: want exit 3 unsupported-attribute, got %d %s", name, exitCode, out)
+			}
+			assertNothingCreated(t, repo.Path, root)
+			okLane := laneReport(t, repo.Path, nil, 0, "create", "l2", "--project", "ok", "--root", root)
+			assertLaneMirrorsCommitSubset(t, okLane.Workspace.Path, map[string]string{"ok/fine.txt": "fine\n", ".paragit.json": "*", ".gitattributes": "*"})
+			laneReport(t, okLane.Workspace.Path, nil, 0, "destroy")
+		})
+	}
 }

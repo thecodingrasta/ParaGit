@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // A lane must survive its process dying at any instant. These tests start the
@@ -83,7 +83,7 @@ func killAtProgress(t *testing.T, directory, lane string, total int, fraction fl
 	}
 }
 
-// countLaneFiles counts materialised source files, ignoring Workcopy's own
+// countLaneFiles counts materialised source files, ignoring ParaGit's own
 // metadata and in-progress temporary files, and tolerates a directory that is
 // being written while it is walked.
 func countLaneFiles(lane string) int {
@@ -93,12 +93,12 @@ func countLaneFiles(lane string) int {
 			return nil
 		}
 		if entry.IsDir() {
-			if entry.Name() == ".workcopy" {
+			if entry.Name() == ".paragit" {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.HasPrefix(entry.Name(), ".workcopy-tmp-") {
+		if !strings.HasPrefix(entry.Name(), ".paragit-tmp-") {
 			count++
 		}
 		return nil
@@ -129,7 +129,7 @@ func snapshotLane(t *testing.T, lane string) map[string]string {
 		}
 		relative, _ := filepath.Rel(lane, path)
 		relative = filepath.ToSlash(relative)
-		if relative == ".workcopy" || strings.HasPrefix(relative, ".workcopy/") {
+		if relative == ".paragit" || strings.HasPrefix(relative, ".paragit/") {
 			return filepath.SkipDir
 		}
 		if entry.IsDir() {
@@ -251,6 +251,8 @@ func TestKilledSyncAndReviewRecoverWithConvertedFiles(t *testing.T) {
 	for n := 0; n < 900; n += 3 {
 		r.Write(fmt.Sprintf("src/g%02d/d%d/file%04d.txt", n%11, n%4, n), fmt.Sprintf("content %d\nupstream edit\nline three\n", n))
 	}
+	// The script's blob stays the same. Sync must still update its working bytes.
+	r.Write(".gitattributes", "* text eol=crlf\n*.bin -text\nrun.sh text eol=lf\n")
 	r.Commit("upstream edits")
 	killedSync := false
 	for _, delay := range []time.Duration{15, 50, 120, 250} {
@@ -275,6 +277,39 @@ func TestKilledSyncAndReviewRecoverWithConvertedFiles(t *testing.T) {
 		t.Fatalf("a recovered sync must leave a clean lane (killed=%v): changes %v conflicts %v", killedSync, head(changedPaths(synced)), synced.Conflicts)
 	}
 	laneReport(t, lane, nil, 0, "sync") // idempotent and a no-op after recovery, or exit 4 if already current
+	if body, err := os.ReadFile(filepath.Join(lane, "run.sh")); err != nil || string(body) != "#!/bin/sh\necho ok\n" {
+		t.Fatalf("attribute-only update after interrupted sync: %q, %v", body, err)
+	}
+
+	// Interrupt merge --worktree while materializing the separate review tree and recover it.
+	if err := os.WriteFile(filepath.Join(lane, "src", "g00", "d0", "file0000.txt"), []byte("review change\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	reviewRoot := filepath.Join(root, ".paragit-reviews")
+	killedReview := false
+	for _, delay := range []time.Duration{25, 80, 200, 450} {
+		if !killAfter(t, lane, delay*time.Millisecond, "merge", "--worktree") {
+			killedReview = true
+			break
+		}
+		// Finished before kill: clean any prepared review entries and create fresh review work via file edits if needed.
+		matches, _ := filepath.Glob(filepath.Join(reviewRoot, "*"))
+		if len(matches) == 0 {
+			break
+		}
+		if err := os.WriteFile(filepath.Join(lane, "src", "g00", "d0", "file0000.txt"), []byte(fmt.Sprintf("review change %d\r\n", delay)), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if killedReview {
+		if code := mustExit(t, lane, "status"); code != 0 {
+			recoverUntilReady(t, lane, "work", root, "after killed merge --worktree")
+		}
+		after := laneReport(t, lane, nil, 0, "status")
+		if len(after.Changes) != 1 || after.Changes[0].Path != "src/g00/d0/file0000.txt" {
+			t.Fatalf("recovered merge review left wrong lane status: %+v", after.Changes)
+		}
+	}
 }
 
 func mustExit(t *testing.T, directory string, arguments ...string) int {
@@ -311,15 +346,15 @@ func TestKilledDestroyIsFinishedByRecover(t *testing.T) {
 		t.Fatalf("destroy after a killed destroy: exit %d", code)
 	}
 	if _, err := os.Lstat(lane); err == nil {
-		laneReport(t, r.Path, nil, 0, "destroy", "doomed", "--root", root, "--force")
+		laneReport(t, r.Path, nil, 0, "destroy", "doomed", "--root", root)
 	}
 	if after := laneReport(t, r.Path, nil, 0, "list", "--root", root); len(after.Workspaces) != 0 {
 		t.Fatalf("the lane must be gone: %+v", after.Workspaces)
 	}
-	if leftovers, _ := filepath.Glob(filepath.Join(root, ".workcopy-trash-*")); len(leftovers) != 0 {
+	if leftovers, _ := filepath.Glob(filepath.Join(root, ".paragit-trash-*")); len(leftovers) != 0 {
 		t.Fatalf("quarantine directories must not be left behind: %v", leftovers)
 	}
-	if pins := gitText(t, r.Path, "for-each-ref", "refs/workcopy"); pins != "" {
+	if pins := gitText(t, r.Path, "for-each-ref", "refs/paragit"); pins != "" {
 		t.Fatalf("pinned refs must be removed:\n%s", pins)
 	}
 }

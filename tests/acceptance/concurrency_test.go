@@ -7,21 +7,23 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
-// retryBusy runs a mutation, retrying while another Workcopy process holds the
+// retryBusy runs a mutation, retrying while another ParaGit process holds the
 // writer lock. Any other failure is returned as-is: contention must never turn
 // into corruption or an unrelated error.
-func retryBusy(t *testing.T, directory string, arguments ...string) (string, int) {
+func retryBusy(t *testing.T, contention *atomic.Int64, directory string, arguments ...string) (string, int) {
 	t.Helper()
 	for attempt := 0; attempt < 400; attempt++ {
 		out, _, code := run(t, directory, nil, arguments...)
 		if code == 3 && strings.Contains(out, "workspace-busy") {
+			contention.Add(1)
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
@@ -35,7 +37,16 @@ func retryBusy(t *testing.T, directory string, arguments ...string) (string, int
 // repository: every lane ends with exactly its own change, and the registry is
 // still consistent afterwards.
 func TestConcurrentProcessesKeepLanesIndependent(t *testing.T) {
-	const lanes = 6
+	for _, lanes := range []int{2, 4, 8} {
+		t.Run(fmt.Sprint(lanes), func(t *testing.T) {
+			concurrentLanes(t, lanes)
+		})
+	}
+}
+
+func concurrentLanes(t *testing.T, lanes int) {
+	start := time.Now()
+	var contention atomic.Int64
 	r := testutil.NewRepository(t)
 	for n := 0; n < lanes; n++ {
 		r.Write(fmt.Sprintf("pkg%d/file.txt", n), "base\n")
@@ -55,7 +66,7 @@ func TestConcurrentProcessesKeepLanesIndependent(t *testing.T) {
 			defer group.Done()
 			name := fmt.Sprintf("w%d", n)
 			project := fmt.Sprintf("pkg%d", n)
-			out, code := retryBusy(t, r.Path, "create", name, "--project", project, "--root", root, "--json")
+			out, code := retryBusy(t, &contention, r.Path, "create", name, "--project", project, "--root", root, "--json")
 			if code != 0 {
 				failures <- fmt.Sprintf("%s: create exit %d %s", name, code, out)
 				return
@@ -76,7 +87,13 @@ func TestConcurrentProcessesKeepLanesIndependent(t *testing.T) {
 					return
 				}
 			}
-			out, code = retryBusy(t, lane, "merge", "--worktree", "--json")
+			out, _, code = run(t, lane, nil, "merge", "--json")
+			var receipt workspace.Report
+			if code != 0 || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Review == nil || receipt.Review.Path != "" {
+				failures <- fmt.Sprintf("%s: worktree-free merge exit %d %s", name, code, out)
+				return
+			}
+			out, code = retryBusy(t, &contention, lane, "merge", "--worktree", "--json")
 			var merged workspace.Report
 			if code != 0 || json.Unmarshal([]byte(out), &merged) != nil || merged.Review == nil {
 				failures <- fmt.Sprintf("%s: merge exit %d %s", name, code, out)
@@ -117,4 +134,6 @@ func TestConcurrentProcessesKeepLanesIndependent(t *testing.T) {
 			t.Errorf("lane %s should have nothing to recover, exit %d", item.Name, code)
 		}
 	}
+	t.Logf("workers=%d creates=%d status=%d reviews=%d ready=%d busy_responses=%d elapsed=%s",
+		lanes, lanes, 3*lanes, 2*lanes, len(listed.Workspaces), contention.Load(), time.Since(start).Round(time.Millisecond))
 }

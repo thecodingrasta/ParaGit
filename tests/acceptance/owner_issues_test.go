@@ -13,14 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 // run executes the real binary and returns stdout, stderr and the exit code.
 func run(t *testing.T, directory string, environment []string, arguments ...string) (string, string, int) {
 	t.Helper()
-	recordCommand(arguments...)
 	if len(arguments) > 0 && arguments[0] == "create" {
 		hasHelp, hasAllow := false, false
 		for _, arg := range arguments[1:] {
@@ -35,6 +34,13 @@ func run(t *testing.T, directory string, environment []string, arguments ...stri
 			arguments = append(append([]string{}, arguments...), "--allow-temp-root")
 		}
 	}
+	return runExact(t, directory, environment, arguments...)
+}
+
+// runExact executes the real binary with the exact arguments passed by the caller.
+func runExact(t *testing.T, directory string, environment []string, arguments ...string) (string, string, int) {
+	t.Helper()
+	recordCommand(arguments...)
 	// Generous: a large repository on a 9p mount (WSL drvfs) takes over a minute per
 	// command when the machine is busy. This only bounds a hang.
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
@@ -78,11 +84,11 @@ func numberedLines(prefix string, count int) string {
 }
 
 // TestOwnerReportedIssuesThroughTheRealBinary replays, as one lane lifecycle on
-// the shipped executable, the behaviours WORKCOPY-ISSUES.md reported: line
+// the shipped executable, the behaviours PARAGIT-ISSUES.md reported: line
 // endings that follow the repository (WC-005), the list branch (WC-009), the
 // slim merge output (WC-013), a clear message for the other OS's paths
 // (WC-012), the Git program override (WC-002), and a lane deleted outside
-// Workcopy (WC-015). Run against v0.1.3 it fails first at the list-branch check (WC-009).
+// ParaGit (WC-015). Run against v0.1.3 it fails first at the list-branch check (WC-009).
 func TestOwnerReportedIssuesThroughTheRealBinary(t *testing.T) {
 	r := testutil.NewRepository(t)
 	r.Write("app/Big.cs", numberedLines("cs", 40))
@@ -175,9 +181,9 @@ func TestOwnerReportedIssuesThroughTheRealBinary(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &doctor) != nil || !strings.Contains(doctor.Message, "Line endings:") || !strings.Contains(doctor.Message, "Git: git version") {
 		t.Fatalf("WC-002: doctor report: %d %s", code, out)
 	}
-	out, _, code = run(t, r.Path, []string{"WORKCOPY_GIT=" + filepath.Join(r.Parent, "no-such-git")}, "doctor", "--json")
+	out, _, code = run(t, r.Path, []string{"PARAGIT_GIT=" + filepath.Join(r.Parent, "no-such-git")}, "doctor", "--json")
 	if code != 3 || errorCode(t, out) != "git-unavailable" {
-		t.Fatalf("WC-002: a bad WORKCOPY_GIT must fail closed: %d %s", code, out)
+		t.Fatalf("WC-002: a bad PARAGIT_GIT must fail closed: %d %s", code, out)
 	}
 
 	// A second, healthy lane has no unfinished review to abandon.
@@ -188,7 +194,7 @@ func TestOwnerReportedIssuesThroughTheRealBinary(t *testing.T) {
 		t.Fatalf("WC-004: nothing to abandon should be exit 4, got %d %s", code, out)
 	}
 
-	// WC-015: delete the lane behind Workcopy's back.
+	// WC-015: delete the lane behind ParaGit's back.
 	if err = os.RemoveAll(lane); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +219,7 @@ func TestOwnerReportedIssuesThroughTheRealBinary(t *testing.T) {
 		t.Fatalf("WC-015: status: %d %s", code, out)
 	}
 	_, stderr, _ := run(t, r.Path, nil, "status", "l1", "--root", root)
-	if !strings.Contains(stderr, filepath.Join(".workcopy-registry", "l1.json")) {
+	if !strings.Contains(stderr, filepath.Join(".paragit-registry", "l1.json")) {
 		t.Fatalf("WC-015: status must name the registry file:\n%s", stderr)
 	}
 	for _, args := range [][]string{{"recover", "l1", "--root", root, "--dry-run", "--json"}, {"recover", "l1", "--root", root, "--json"}} {

@@ -13,13 +13,14 @@ import (
 	"runtime"
 	"strings"
 
-	"workcopy/internal/eol"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
+	"paragit/internal/eol"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
 )
 
-const ManifestPath = ".workcopy/manifest.json"
-const JournalPath = ".workcopy/journal.json"
+const ManifestPath = ".paragit/manifest.json"
+const JournalPath = ".paragit/journal.json"
+const objectStaging = ".paragit/object-writes"
 
 var digest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -60,9 +61,9 @@ func (s *Store) Load() (model.Snapshot, error) {
 	return snapshot, nil
 }
 
-// modeProbePath is a file Workcopy creates once with mode 0600 and never
+// modeProbePath is a file ParaGit creates once with mode 0600 and never
 // rewrites, so its reported permissions reveal whether the filesystem lies.
-const modeProbePath = ".workcopy/lock"
+const modeProbePath = ".paragit/lock"
 
 // RespectExecutableBits narrows a lane's declared setting to what the lane's
 // filesystem can honour. A lane created before this check existed on a
@@ -88,10 +89,10 @@ func (s *Store) Save(snapshot model.Snapshot) error {
 	}
 	return s.Root.WriteAtomic(ManifestPath, append(body, '\n'), 0600)
 }
-func (s *Store) Lock() (*Lock, error) { return Acquire(s.Root, ".workcopy/lock") }
+func (s *Store) Lock() (*Lock, error) { return Acquire(s.Root, ".paragit/lock") }
 func (s *Store) PutBlob(body []byte) (string, error) {
 	hash := model.Hash(body)
-	name := ".workcopy/objects/" + hash
+	name := ".paragit/objects/" + hash
 	existing, err := s.Root.ReadFile(name)
 	if err == nil {
 		if model.Hash(existing) != hash {
@@ -102,13 +103,22 @@ func (s *Store) PutBlob(body []byte) (string, error) {
 	if !os.IsNotExist(err) {
 		return "", err
 	}
-	return hash, s.Root.WriteAtomic(name, body, 0600)
+	if err = s.Root.MkdirAll(objectStaging, 0700); err != nil {
+		return "", err
+	}
+	staging := objectStaging + "/" + hash
+	// Blob writers hold the lane writer lock. A previous writer may have
+	// stopped before publishing this content-addressed object.
+	if err = s.Root.Remove(staging); err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return hash, s.Root.WriteAtomicWithTemp(name, body, 0600, staging)
 }
 func (s *Store) Blob(hash string) ([]byte, error) {
 	if !digest.MatchString(hash) {
 		return nil, fmt.Errorf("invalid content hash")
 	}
-	body, err := s.Root.ReadFile(".workcopy/objects/" + hash)
+	body, err := s.Root.ReadFile(".paragit/objects/" + hash)
 	if err != nil {
 		return nil, err
 	}
@@ -136,26 +146,40 @@ func (s *Store) collect(snapshot model.Snapshot) error {
 		}
 	}
 	stale := []string{}
-	if err := s.Root.Walk(func(name string, entry fs.DirEntry, err error) error {
+	if err := s.Root.WalkFrom(".paragit/objects", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			if name != "." && name != ".workcopy" && name != ".workcopy/objects" {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if path.Dir(name) != ".workcopy/objects" {
+		if name == ".paragit/objects" && entry.IsDir() {
 			return nil
 		}
 		base := path.Base(name)
+		// Older atomic writes left random siblings in the object store.
+		// Preserve those entries without treating them as published blobs.
+		if id, legacy := strings.CutPrefix(base, fsops.TempPrefix); legacy && model.ValidID(id) && entry.Type().IsRegular() {
+			return nil
+		}
 		if !digest.MatchString(base) || !entry.Type().IsRegular() {
 			return fmt.Errorf("unrecognized object-store entry: %s", name)
 		}
 		if !keep[base] {
 			stale = append(stale, name)
 		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := s.Root.WalkFrom(objectStaging, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name == objectStaging && entry.IsDir() {
+			return nil
+		}
+		if !digest.MatchString(path.Base(name)) || !entry.Type().IsRegular() {
+			return fmt.Errorf("unrecognized object staging entry: %s", name)
+		}
+		stale = append(stale, name)
 		return nil
 	}); err != nil {
 		return err
@@ -173,15 +197,22 @@ func (s *Store) collect(snapshot model.Snapshot) error {
 // as it streams and never held whole. Callers that need the bytes of such a
 // file must check version.Large() and stream it themselves.
 func ReadVersion(root *fsops.Root, name string, baseline model.FileVersion, respectMode bool) (model.FileVersion, []byte, error) {
-	version, body, _, err := readVersion(root, name, baseline, respectMode)
+	version, body, _, err := readVersion(root, name, baseline, respectMode, true)
 	return version, body, err
+}
+
+// ReadVersionOnly hashes source content without keeping an inline raw payload
+// when the caller only needs its version. Text still uses the checkout rules.
+func ReadVersionOnly(root *fsops.Root, name string, baseline model.FileVersion, respectMode bool) (model.FileVersion, error) {
+	version, _, _, err := readVersion(root, name, baseline, respectMode, false)
+	return version, err
 }
 
 // readVersion is ReadVersion that also reports whether the path was a
 // directory, which reads as Missing. A caller about to replace the path can then
 // skip a second stat for the directory check, which matters on filesystems
 // where every stat is a network round trip.
-func readVersion(root *fsops.Root, name string, baseline model.FileVersion, respectMode bool) (model.FileVersion, []byte, bool, error) {
+func readVersion(root *fsops.Root, name string, baseline model.FileVersion, respectMode, wantBody bool) (model.FileVersion, []byte, bool, error) {
 	info, err := root.Lstat(name)
 	if os.IsNotExist(err) {
 		return model.FileVersion{Kind: model.Missing}, nil, false, nil
@@ -200,18 +231,28 @@ func readVersion(root *fsops.Root, name string, baseline model.FileVersion, resp
 	if !info.Mode().IsRegular() {
 		return model.FileVersion{}, nil, false, model.Fail(3, "path-obstructed", "Expected a source file, found a directory or special file: "+name)
 	}
+	if info.Size() > root.MaxFileBytes() {
+		return model.FileVersion{}, nil, false, model.Fail(3, "file-too-large", fmt.Sprintf("%s is %d bytes, over the %d MiB limit. Raise PARAGIT_MAX_FILE_MIB in the settings file, or keep the file out of the lane's source (for example by ignoring it)", name, info.Size(), root.MaxFileBytes()>>20))
+	}
 	mode := uint32(0644)
 	if respectMode && runtime.GOOS != "windows" && info.Mode().Perm()&0111 != 0 {
 		mode = 0755
 	} else if !respectMode && baseline.Kind == model.Regular {
 		mode = baseline.Mode
 	}
-	if info.Size() > model.InlineFileBytes() {
-		// Large files are hashed as they stream and are never line-ending
-		// converted, so the version describes the raw bytes. The body is not
-		// returned: callers that need the bytes of a large file stream them.
-		if info.Size() > model.MaxFileBytes() {
-			return model.FileVersion{}, nil, false, model.Fail(3, "file-too-large", fmt.Sprintf("%s is %d bytes, over the %d MiB limit. Raise WORKCOPY_MAX_FILE_MIB in the settings file, or keep the file out of the lane's source (for example by ignoring it)", name, info.Size(), model.MaxFileBytes()>>20))
+	inline := model.InlineFileBytes()
+	readLimit := inline
+	if baseline.Eol == eol.CRLF && baseline.Kind == model.Regular && !baseline.Large() {
+		// A checkout can double the stored size when every byte is a newline.
+		readLimit *= 2
+	}
+	const streamRawAbove = 1 << 20
+	large := info.Size() > readLimit
+	if large || (!wantBody && baseline.Eol == eol.Raw && info.Size() > streamRawAbove) {
+		// Large files and version-only raw files can be hashed directly.
+		// The source size policy remains the same as for a full version read.
+		if large && info.Size() > root.MaxFileBytes() {
+			return model.FileVersion{}, nil, false, model.Fail(3, "file-too-large", fmt.Sprintf("%s is %d bytes, over the %d MiB limit. Raise PARAGIT_MAX_FILE_MIB in the settings file, or keep the file out of the lane's source (for example by ignoring it)", name, info.Size(), root.MaxFileBytes()>>20))
 		}
 		sum, size, hashErr := root.HashRegular(name, info)
 		if hashErr != nil {
@@ -219,7 +260,7 @@ func readVersion(root *fsops.Root, name string, baseline model.FileVersion, resp
 		}
 		return model.FileVersion{Kind: model.Regular, Mode: mode, Hash: sum, Size: size}, nil, false, nil
 	}
-	body, err := root.ReadRegular(name, info, model.InlineFileBytes())
+	body, err := root.ReadRegular(name, info, readLimit)
 	if err != nil {
 		return model.FileVersion{}, nil, false, err
 	}
@@ -230,6 +271,13 @@ func readVersion(root *fsops.Root, name string, baseline model.FileVersion, resp
 	token := eol.ForLocal(baseline.Eol, body)
 	if token != eol.Raw {
 		body = eol.Normalize(body)
+	}
+	if int64(len(body)) > inline {
+		if info.Size() > root.MaxFileBytes() {
+			return model.FileVersion{}, nil, false, model.Fail(3, "file-too-large", fmt.Sprintf("%s is %d bytes, over the %d MiB file limit (PARAGIT_MAX_FILE_MIB)", name, info.Size(), root.MaxFileBytes()>>20))
+		}
+		sum, size, err := root.HashRegular(name, info)
+		return model.FileVersion{Kind: model.Regular, Mode: mode, Hash: sum, Size: size}, nil, false, err
 	}
 	version := model.Version(model.Regular, mode, body)
 	version.Eol = token
@@ -243,14 +291,14 @@ func readVersion(root *fsops.Root, name string, baseline model.FileVersion, resp
 // os.Root.Symlink in the Go 1.27 toolchain this project pins; the CI job on Go
 // 1.25 did not show the mismatch) and returns the backslash form from Readlink.
 // Git, the baseline and the review commit all hold the slash form. Without this
-// a link Workcopy just wrote would read back as an edit. Source links are
+// a link ParaGit just wrote would read back as an edit. Source links are
 // validated to be relative and never contain a backslash, so on Windows every
 // backslash in a source link is a separator; elsewhere a backslash is an
 // ordinary character and the target is returned untouched.
 //
 // Only relative targets are converted. A shared-dependency mapping is an
 // absolute directory link (C:\cache\deps, \\server\share, \??\C:\...) that
-// Workcopy records and compares in the form Windows reports, so absolute
+// ParaGit records and compares in the form Windows reports, so absolute
 // targets are returned exactly as read.
 func canonicalLinkTarget(target, platform string) string {
 	if platform != "windows" || target == "" || target[0] == '\\' || target[0] == '/' || (len(target) >= 2 && target[1] == ':') {

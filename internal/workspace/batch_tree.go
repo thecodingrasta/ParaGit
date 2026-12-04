@@ -9,9 +9,10 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/git"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/eol"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
 
 // batchInput binds the batch to the exact contribution, even if an editor
@@ -57,6 +58,7 @@ type batchTree struct {
 	tree        map[string]git.TreeEntry
 	reader      *git.Reader
 	base        string
+	plan        *checkoutPlan
 	resolutions map[string]batchResolution
 }
 
@@ -126,10 +128,11 @@ func batchResolutions(items []BatchResolution) (map[string]batchResolution, erro
 func (e *Engine) applyBatchDelta(ctx context.Context, opened *lane, tree *batchTree, edit batchDelta) error {
 	var upstream model.FileVersion
 	var upstreamBody []byte
+	rule := tree.plan.rule(edit.Path)
 	entry, exists := tree.tree[edit.Path]
 	if exists {
 		var err error
-		upstream, upstreamBody, err = entryVersionFrom(tree.reader, entry, "")
+		upstream, upstreamBody, err = entryVersionFrom(tree.reader, entry, rule)
 		if err != nil {
 			return err
 		}
@@ -147,6 +150,12 @@ func (e *Engine) applyBatchDelta(ctx context.Context, opened *lane, tree *batchT
 	if !upstream.Equal(edit.Base) {
 		clean := false
 		if edit.Base.Kind == model.Regular && local.Kind == model.Regular && upstream.Kind == model.Regular &&
+			edit.Base.ObjectID != "" && edit.Base.ObjectID == upstream.ObjectID && !local.Large() {
+			if local.Mode == edit.Base.Mode {
+				local.Mode = upstream.Mode
+			}
+			clean = true
+		} else if edit.Base.Kind == model.Regular && local.Kind == model.Regular && upstream.Kind == model.Regular &&
 			!edit.Base.Large() && !local.Large() && !upstream.Large() {
 			baseBody, readErr := tree.reader.Read(edit.Base.ObjectID)
 			if readErr != nil {
@@ -191,6 +200,9 @@ func (e *Engine) applyBatchDelta(ctx context.Context, opened *lane, tree *batchT
 					mode = upstream.Mode
 				}
 				body = resolution.content
+				if eol.ForLocal(rule, body) != eol.Raw {
+					body = eol.Normalize(body)
+				}
 				local = model.Version(model.Regular, mode, body)
 			}
 		}

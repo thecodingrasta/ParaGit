@@ -2,20 +2,23 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"workcopy/internal/eol"
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
-	"workcopy/internal/model"
-	"workcopy/internal/project"
-	"workcopy/internal/state"
+	"paragit/internal/eol"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/project"
+	"paragit/internal/state"
 )
 
 type MergeOptions struct {
@@ -61,22 +64,45 @@ func (e *Engine) Merge(ctx context.Context, name string, options MergeOptions, d
 		synced.Command = "merge"
 		return synced, nil
 	}
-	registry, registryLock, err := e.rootLock()
-	if err != nil {
+	return e.prepareReview(ctx, name, synced.Workspace.ID, options.Worktree)
+}
+
+func (e *Engine) prepareReview(ctx context.Context, name, syncedID string, worktree bool) (Report, error) {
+	report := Report{Command: "merge"}
+	var registry *fsops.Root
+	if worktree {
+		var err error
+		var registryLock *state.Lock
+		registry, registryLock, err = e.rootLock()
+		if err != nil {
+			return report, err
+		}
+		defer registry.Close()
+		defer registryLock.Close()
+	} else if err := noGitAncestor(e.WorkRoot); err != nil {
 		return report, err
 	}
-	defer registry.Close()
-	defer registryLock.Close()
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
-	lock, err := e.reloadLocked(opened)
+	if opened.record.ID != syncedID {
+		return report, model.Fail(3, "ownership-mismatch", "The lane changed after reconciliation; reselect the intended lane")
+	}
+	lock, err := e.lockLaneMutation(ctx, opened)
 	if err != nil {
 		return report, err
 	}
 	defer lock.Close()
+	if len(opened.snapshot.Conflicts) > 0 {
+		report.ExitCode = 1
+		report.Workspace = view(opened.snapshot)
+		report.Generation = opened.snapshot.Manifest.Generation
+		report.Conflicts = opened.snapshot.Conflicts
+		report.Message = "Resolve the recorded conflicts before preparing a review."
+		return report, nil
+	}
 	_, commit, err := e.Repository.Resolve(ctx, opened.snapshot.Manifest.Branch)
 	if err != nil {
 		return report, err
@@ -95,28 +121,40 @@ func (e *Engine) Merge(ctx context.Context, name string, options MergeOptions, d
 		return report, nil
 	}
 	for _, receipt := range opened.snapshot.Manifest.Reviews {
-		if receipt.State == "prepared" && receipt.Generation == opened.snapshot.Manifest.Generation && receipt.Worktree == options.Worktree {
+		if receipt.State == "prepared" && receipt.Generation == opened.snapshot.Manifest.Generation && receipt.Worktree == worktree {
 			if err = e.verifyLaneReceipt(ctx, opened, receipt); err == nil {
 				if receipt.Path != "" {
 					if err = e.verifyReviewGit(ctx, receipt, receipt.BaseCommit); err != nil {
 						return report, err
 					}
-					if err = e.verifyReviewFiles(receipt, opened.snapshot.Manifest.RespectExecutableBits); err != nil {
+					if err = e.verifyReviewFiles(ctx, receipt, opened.snapshot.Manifest.RespectExecutableBits); err != nil {
 						return report, err
 					}
+					if _, indexErr := e.Repository.Run(ctx, receipt.Path, nil, "diff-index", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", receipt.BaseCommit, "--"); indexErr != nil {
+						continue
+					}
 				}
+				report.Workspace = view(opened.snapshot)
+				report.Generation = opened.snapshot.Manifest.Generation
 				report.Review = &receipt
 				report.Changes = delta
 				report.Message = "Existing unchanged review reused."
+				if warning := e.reviewLongPathWarning(ctx, receipt); warning != "" {
+					report.Warnings = append(report.Warnings, warning)
+				}
 				return report, nil
 			}
 		}
 	}
-	tree, err := e.Repository.Tree(ctx, commit)
+	reviewSelection := opened.snapshot.Manifest.Selection
+	if worktree {
+		reviewSelection = model.Selection{All: true}
+	}
+	tree, err := e.selectedTree(ctx, commit, reviewSelection)
 	if err != nil {
 		return report, err
 	}
-	names, err := validateTree(tree, model.Selection{All: true}, false)
+	names, err := e.validateTree(tree, reviewSelection, false)
 	if err != nil {
 		return report, err
 	}
@@ -128,13 +166,13 @@ func (e *Engine) Merge(ctx context.Context, name string, options MergeOptions, d
 	if err != nil {
 		return report, err
 	}
-	receipt := model.Review{ID: id, Worktree: options.Worktree, State: "preparing", BaseCommit: commit, Files: map[string]model.FileVersion{}}
-	if options.Worktree {
+	receipt := model.Review{ID: id, OwnedWrites: worktree, Worktree: worktree, State: "preparing", BaseCommit: commit, Files: map[string]model.FileVersion{}}
+	if worktree {
 		directoryName, dirErr := e.newReviewDirectory(name, id)
 		if dirErr != nil {
 			return report, dirErr
 		}
-		receipt.Path = filepath.Join(e.WorkRoot, ".workcopy-reviews", directoryName)
+		receipt.Path = filepath.Join(e.WorkRoot, ".paragit-reviews", directoryName)
 	}
 	reader, err := e.Repository.Reader(ctx)
 	if err != nil {
@@ -180,11 +218,11 @@ func (e *Engine) Merge(ctx context.Context, name string, options MergeOptions, d
 		}
 		receipt.Files[change.Path] = version
 	}
-	if options.Worktree {
+	if worktree {
 		if err = noGitAncestor(filepath.Dir(receipt.Path)); err != nil {
 			return report, err
 		}
-		if err = registry.MkdirAll(".workcopy-reviews", 0700); err != nil {
+		if err = registry.MkdirAll(".paragit-reviews", 0700); err != nil {
 			return report, err
 		}
 	} else {
@@ -196,7 +234,7 @@ func (e *Engine) Merge(ctx context.Context, name string, options MergeOptions, d
 	if err = saveSnapshot(opened.store, next); err != nil {
 		return report, err
 	}
-	if options.Worktree {
+	if worktree {
 		if err = e.finishReview(ctx, opened.store, receipt); err != nil {
 			return report, fmt.Errorf("review preparation preserved its receipt; run recover: %w", err)
 		}
@@ -214,7 +252,7 @@ func (e *Engine) Merge(ctx context.Context, name string, options MergeOptions, d
 	report.Workspace = view(fresh)
 	report.Generation = fresh.Manifest.Generation
 	report.Changes = delta
-	if options.Worktree {
+	if worktree {
 		report.Message = "Unstaged review worktree prepared. Review its diff before an explicit commit. Main checkout was not changed."
 	} else {
 		report.Message = "Worktree-free review prepared (no review worktree created). Inspect reported changes or re-run with --worktree for an on-disk review worktree; approve with --commit --approve --review <id> --message <msg>."
@@ -231,10 +269,10 @@ func saveSnapshot(store *state.Store, next model.Snapshot) error {
 	if err != nil {
 		return err
 	}
-	if err = tx.Prepare(); err != nil {
+	if err = tx.Prepare(context.Background()); err != nil {
 		return err
 	}
-	return tx.Apply()
+	return tx.Apply(context.Background())
 }
 func replaceReview(store *state.Store, receipt model.Review) (model.Snapshot, error) {
 	snapshot, err := store.Load()
@@ -267,7 +305,7 @@ const shortReviewDigits = 8
 func (e *Engine) newReviewDirectory(lane, id string) (string, error) {
 	for digits := shortReviewDigits; digits <= len(id); digits += 4 {
 		candidate := lane + "-" + id[:digits]
-		if _, err := os.Lstat(filepath.Join(e.WorkRoot, ".workcopy-reviews", candidate)); os.IsNotExist(err) {
+		if _, err := os.Lstat(filepath.Join(e.WorkRoot, ".paragit-reviews", candidate)); os.IsNotExist(err) {
 			return candidate, nil
 		} else if err != nil {
 			return "", err
@@ -277,7 +315,7 @@ func (e *Engine) newReviewDirectory(lane, id string) (string, error) {
 }
 
 // validateReviewPath proves a receipt owns the directory it names: it must be
-// exactly <root>/.workcopy-reviews/<lane>-<digits>, where the digits are a
+// exactly <root>/.paragit-reviews/<lane>-<digits>, where the digits are a
 // prefix of the receipt's own ID. That covers the short form and the 32-digit
 // form older versions wrote, and nothing else.
 func (e *Engine) validateReviewPath(snapshot model.Snapshot, receipt model.Review) error {
@@ -285,7 +323,7 @@ func (e *Engine) validateReviewPath(snapshot model.Snapshot, receipt model.Revie
 		return model.Fail(3, "review-ownership-mismatch", "Review path does not match its receipt")
 	}
 	for digits := shortReviewDigits; digits <= len(receipt.ID); digits++ {
-		if receipt.Path == filepath.Join(e.WorkRoot, ".workcopy-reviews", snapshot.Manifest.Name+"-"+receipt.ID[:digits]) {
+		if receipt.Path == filepath.Join(e.WorkRoot, ".paragit-reviews", snapshot.Manifest.Name+"-"+receipt.ID[:digits]) {
 			return nil
 		}
 	}
@@ -299,7 +337,9 @@ func (e *Engine) finishReview(ctx context.Context, store *state.Store, receipt m
 	if err = e.validateReviewPath(snapshot, receipt); err != nil {
 		return err
 	}
-	if _, err = os.Lstat(receipt.Path); os.IsNotExist(err) {
+	_, err = os.Lstat(receipt.Path)
+	resuming := err == nil
+	if os.IsNotExist(err) {
 		if _, err = e.Repository.Run(ctx, e.Repository.Root, nil, "worktree", "add", "--detach", "--no-checkout", receipt.Path, receipt.BaseCommit); err != nil {
 			return err
 		}
@@ -309,11 +349,16 @@ func (e *Engine) finishReview(ctx context.Context, store *state.Store, receipt m
 	if err = e.verifyReviewGit(ctx, receipt, receipt.BaseCommit); err != nil {
 		return err
 	}
-	root, err := fsops.OpenRoot(receipt.Path)
+	root, err := e.openFileRoot(receipt.Path)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	if receipt.OwnedWrites && resuming {
+		if err = removeReviewTemps(ctx, root, receipt); err != nil {
+			return err
+		}
+	}
 	reader, err := e.Repository.Reader(ctx)
 	if err != nil {
 		return err
@@ -321,7 +366,7 @@ func (e *Engine) finishReview(ctx context.Context, store *state.Store, receipt m
 	defer reader.Close()
 	// Only missing files or exact prior writes are resumable. External review
 	// edits are never overwritten to make a receipt appear complete.
-	present, err := reviewFilesOnDisk(root, receipt, "Unexpected file in interrupted review: ")
+	present, err := reviewFilesOnDisk(ctx, root, receipt, "Unexpected file in interrupted review: ")
 	if err != nil {
 		return err
 	}
@@ -342,7 +387,7 @@ func (e *Engine) finishReview(ctx context.Context, store *state.Store, receipt m
 	if err = e.materializeReview(ctx, root, reader, store, receipt, missing); err != nil {
 		return err
 	}
-	if err = e.verifyReviewFiles(receipt, snapshot.Manifest.RespectExecutableBits); err != nil {
+	if err = e.verifyReviewFiles(ctx, receipt, snapshot.Manifest.RespectExecutableBits); err != nil {
 		return err
 	} // A missing index is expected for a newly added --no-checkout worktree.
 	// An existing index must still represent the base; replay never erases staging.
@@ -352,6 +397,10 @@ func (e *Engine) finishReview(ctx context.Context, store *state.Store, receipt m
 	}
 	if _, indexErr = os.Lstat(strings.TrimSpace(string(indexPath))); indexErr == nil {
 		if _, indexErr = e.Repository.Run(ctx, receipt.Path, nil, "diff-index", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", receipt.BaseCommit, "--"); indexErr != nil {
+			var exit *exec.ExitError
+			if !errors.As(indexErr, &exit) || exit.ExitCode() != 1 {
+				return indexErr
+			}
 			return model.Fail(3, "review-index-changed", "Review staging changed; recovery will not overwrite it")
 		}
 	} else if !os.IsNotExist(indexErr) {
@@ -364,8 +413,28 @@ func (e *Engine) finishReview(ctx context.Context, store *state.Store, receipt m
 	_, err = replaceReview(store, receipt)
 	return err
 }
+
+func removeReviewTemps(ctx context.Context, root *fsops.Root, receipt model.Review) error {
+	if _, err := root.Lstat(fsops.WriteStagingDirectory(receipt.ID)); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(receipt.Files))
+	for name := range receipt.Files {
+		names = append(names, name)
+	}
+	return fsops.Parallel(ctx, len(names), func(index int) error {
+		name := names[index]
+		temporary := fsops.OwnedWritePath(receipt.ID, name)
+		if err := root.Remove(temporary); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
+}
 func (e *Engine) verifyReviewGit(ctx context.Context, receipt model.Review, head string) error {
-	root, err := fsops.OpenRoot(receipt.Path)
+	root, err := e.openFileRoot(receipt.Path)
 	if err != nil {
 		return err
 	}
@@ -385,7 +454,7 @@ func (e *Engine) verifyReviewGit(ctx context.Context, receipt model.Review, head
 		return model.Fail(3, "review-ownership-mismatch", "Review is not a worktree of the registered repository")
 	}
 	if body, symbolErr := repository.Run(ctx, receipt.Path, nil, "symbolic-ref", "-q", "HEAD"); symbolErr == nil || len(body) > 0 {
-		return model.Fail(3, "review-head-attached", "Review HEAD was attached to a branch; Workcopy will not update it")
+		return model.Fail(3, "review-head-attached", "Review HEAD was attached to a branch; ParaGit will not update it")
 	}
 	body, err := repository.Run(ctx, receipt.Path, nil, "rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -408,10 +477,13 @@ func (e *Engine) verifyLaneReceipt(ctx context.Context, opened *lane, receipt mo
 	for name := range current {
 		keys[name] = true
 	}
-	for name := range receipt.Files {
-		if project.Selected(opened.snapshot.Manifest.Selection, name) {
+	for name, recorded := range receipt.Files {
+		if recorded.ObjectID == "" || project.Selected(opened.snapshot.Manifest.Selection, name) {
 			keys[name] = true
 		}
+	}
+	for name := range opened.snapshot.Baseline.Files {
+		keys[name] = true
 	}
 	for name := range keys {
 		if !current[name].Equal(receipt.Files[name]) {
@@ -420,17 +492,17 @@ func (e *Engine) verifyLaneReceipt(ctx context.Context, opened *lane, receipt mo
 	}
 	return nil
 }
-func (e *Engine) verifyReviewFiles(receipt model.Review, respect bool) error {
-	root, err := fsops.OpenRoot(receipt.Path)
+func (e *Engine) verifyReviewFiles(ctx context.Context, receipt model.Review, respect bool) error {
+	root, err := e.openFileRoot(receipt.Path)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	present, err := reviewFilesOnDisk(root, receipt, "Unexpected review file, including ignored files: ")
+	present, err := reviewFilesOnDisk(ctx, root, receipt, "Unexpected review file, including ignored files: ")
 	if err != nil {
 		return err
 	}
-	if err = compareReviewFiles(context.Background(), root, receipt, present, respect, "Review content changed: "); err != nil {
+	if err = compareReviewFiles(ctx, root, receipt, present, respect, "Review content changed: "); err != nil {
 		return err
 	}
 	if len(present) != len(receipt.Files) {
@@ -441,11 +513,14 @@ func (e *Engine) verifyReviewFiles(receipt model.Review, respect bool) error {
 
 // reviewFilesOnDisk lists the files in a review worktree and rejects any that
 // the receipt does not account for. The Git metadata entry is ignored.
-func reviewFilesOnDisk(root *fsops.Root, receipt model.Review, unexpected string) ([]string, error) {
+func reviewFilesOnDisk(ctx context.Context, root *fsops.Root, receipt model.Review, unexpected string) ([]string, error) {
 	names := []string{}
 	err := root.Walk(func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if name == "." || name == ".git" || entry.IsDir() {
 			return nil
@@ -480,10 +555,10 @@ func compareReviewFiles(ctx context.Context, root *fsops.Root, receipt model.Rev
 // has no object yet, so it is streamed from the lane file. Either way the bytes
 // are verified against the receipt's hash as they pass, so a lane file edited
 // since the review was prepared is refused instead of copied.
-func (e *Engine) writeLargeReviewFile(ctx context.Context, review *fsops.Root, reader *git.Reader, store *state.Store, name string, version model.FileVersion) error {
+func (e *Engine) writeLargeReviewFile(ctx context.Context, review *fsops.Root, reader *git.Reader, store *state.Store, name, tempID string, version model.FileVersion) error {
 	mode := os.FileMode(version.Mode)
 	if version.ObjectID != "" {
-		return review.WriteAtomicFrom(name, mode, version.Size, version.Hash, func(w io.Writer) error {
+		return review.WriteAtomicFromWithTemp(name, mode, version.Size, version.Hash, tempID, func(w io.Writer) error {
 			_, err := reader.Stream(version.ObjectID, &contextWriter{ctx: ctx, w: w})
 			return err
 		})
@@ -497,7 +572,7 @@ func (e *Engine) writeLargeReviewFile(ctx context.Context, review *fsops.Root, r
 		return err
 	}
 	defer file.Close()
-	return review.WriteAtomicFrom(name, mode, version.Size, version.Hash, func(w io.Writer) error {
+	return review.WriteAtomicFromWithTemp(name, mode, version.Size, version.Hash, tempID, func(w io.Writer) error {
 		_, copyErr := io.CopyBuffer(&contextWriter{ctx: ctx, w: w}, file, make([]byte, 1<<20))
 		return copyErr
 	})
@@ -507,12 +582,75 @@ func (e *Engine) writeLargeReviewFile(ctx context.Context, review *fsops.Root, r
 // Blobs come from Git through one sequential pipe, one bounded chunk at a time,
 // and are written concurrently.
 func (e *Engine) materializeReview(ctx context.Context, root *fsops.Root, reader *git.Reader, store *state.Store, receipt model.Review, names []string) error {
+	token := ""
+	if receipt.OwnedWrites {
+		token = receipt.ID
+		if len(names) != 0 {
+			if err := root.StartWriteStaging(token); err != nil {
+				return err
+			}
+		}
+	}
+	// Windows needs the final directory to exist when it creates a
+	// directory symlink. Establish all regular-file parents before links.
+	files := make([]string, 0, len(names))
+	var links []string
+	for _, name := range names {
+		if receipt.Files[name].Kind == model.Symlink {
+			links = append(links, name)
+		} else {
+			files = append(files, name)
+		}
+	}
+	if err := e.writeReviewChunks(ctx, root, reader, store, receipt, files, 0, len(names)); err != nil {
+		return err
+	}
+	for _, linkName := range links {
+		if dir := path.Dir(linkName); dir != "." {
+			if err := root.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+		}
+	}
+	linkTargets := map[string]string{}
+	if len(links) > 1 {
+		for _, linkName := range links {
+			v := receipt.Files[linkName]
+			if !v.Large() {
+				if body, err := versionBody(reader, store, v); err == nil {
+					linkTargets[linkName] = string(body)
+				}
+			}
+		}
+	}
+	waves := state.OrderLinkWaves(links, func(s string) string { return s }, func(s string) (string, bool) {
+		target, ok := linkTargets[s]
+		return target, ok
+	})
+	written := len(files)
+	for _, wave := range waves {
+		if err := e.writeReviewChunks(ctx, root, reader, store, receipt, wave, written, len(names)); err != nil {
+			return err
+		}
+		written += len(wave)
+	}
+	if token != "" {
+		return root.FinishWriteStaging(token)
+	}
+	return nil
+}
+
+func (e *Engine) writeReviewChunks(ctx context.Context, root *fsops.Root, reader *git.Reader, store *state.Store, receipt model.Review, names []string, offset, count int) error {
 	const chunkFiles, chunkBytes = 256, 32 << 20
+	token := ""
+	if receipt.OwnedWrites {
+		token = receipt.ID
+	}
 	for start := 0; start < len(names); {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		reportProgress(ctx, "Preparing review files", start, len(names))
+		reportProgress(ctx, "Preparing review files", offset+start, count)
 		bodies := [][]byte{}
 		large := []string{}
 		var total int64
@@ -540,15 +678,16 @@ func (e *Engine) materializeReview(ctx context.Context, root *fsops.Root, reader
 			if version.Large() {
 				return nil
 			}
+			staging := fsops.OwnedWritePath(token, name)
 			if version.Kind == model.Symlink {
-				return root.ReplaceSymlink(name, string(bodies[index]), false)
+				return root.ReplaceSymlinkWithTemp(name, string(bodies[index]), false, staging)
 			}
-			return root.WriteAtomic(name, eol.ToLane(bodies[index], version.Eol), os.FileMode(version.Mode))
+			return root.WriteAtomicWithTemp(name, eol.ToLane(bodies[index], version.Eol), os.FileMode(version.Mode), staging)
 		}); err != nil {
 			return err
 		}
 		for _, name := range large {
-			if err := e.writeLargeReviewFile(ctx, root, reader, store, name, receipt.Files[name]); err != nil {
+			if err := e.writeLargeReviewFile(ctx, root, reader, store, name, fsops.OwnedWritePath(token, name), receipt.Files[name]); err != nil {
 				return err
 			}
 		}

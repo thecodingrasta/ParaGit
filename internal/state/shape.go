@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"paragit/internal/model"
 	"sort"
 	"strings"
-	"workcopy/internal/model"
 )
 
 // File/directory changes are authorized as individual file operations. Only
@@ -14,6 +14,7 @@ import (
 // have its own checked deletion in this transaction.
 func (t *Transaction) validateWriteShape(op Operation, operations map[string]Operation) error {
 	parts := strings.Split(op.Path, "/")
+	replacedParent := false
 	for n := 1; n < len(parts); n++ {
 		parent := strings.Join(parts[:n], "/")
 		planned, hasPlan := operations[parent]
@@ -27,9 +28,15 @@ func (t *Transaction) validateWriteShape(op Operation, operations map[string]Ope
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && (!hasPlan || planned.After.Exists()) {
-			return model.Fail(3, "path-obstructed", "A parent file is not authorized for removal: "+parent)
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			if !hasPlan || planned.After.Exists() {
+				return model.Fail(3, "path-obstructed", "A parent file is not authorized for removal: "+parent)
+			}
+			replacedParent = true
 		}
+	}
+	if replacedParent {
+		return nil
 	}
 	info, err := t.store.Root.Lstat(op.Path)
 	if os.IsNotExist(err) {

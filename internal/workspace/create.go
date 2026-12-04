@@ -8,14 +8,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
-	"workcopy/internal/agents"
-	"workcopy/internal/eol"
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
-	"workcopy/internal/model"
-	"workcopy/internal/project"
-	"workcopy/internal/state"
+	"paragit/internal/agents"
+	"paragit/internal/eol"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/project"
+	"paragit/internal/state"
 )
 
 type CreateOptions struct {
@@ -90,14 +91,19 @@ func entryVersionFrom(reader *git.Reader, entry git.TreeEntry, rule string) (mod
 	return version, body, err
 }
 
-func validateTree(tree map[string]git.TreeEntry, selection model.Selection, requirePaths bool) ([]string, error) {
+func (e *Engine) validateTree(tree map[string]git.TreeEntry, selection model.Selection, requirePaths bool) ([]string, error) {
+	return e.validateTreeWithLimit(tree, selection, requirePaths, git.MaxSelectedPaths)
+}
+
+func (e *Engine) validateTreeWithLimit(tree map[string]git.TreeEntry, selection model.Selection, requirePaths bool, maxPaths int) ([]string, error) {
 	names := []string{}
+	fileLimit := e.maxFileBytes()
 	for name, entry := range tree {
 		if !project.Selected(selection, name) {
 			continue
 		}
 		if err := fsops.ValidateSourcePath(name); err != nil {
-			return nil, model.Fail(3, "unportable-source-path", "A selected tracked path cannot be written safely on every supported platform ("+err.Error()+"). Workcopy refuses it rather than rename it: leave it out with --project or a profile, or rename it in the repository.")
+			return nil, model.Fail(3, "unportable-source-path", "A selected tracked path cannot be written safely on every supported platform ("+err.Error()+"). ParaGit refuses it rather than rename it: leave it out with --project or a profile, or rename it in the repository.")
 		}
 		if entry.Kind == "commit" {
 			return nil, model.Fail(3, "unsupported-source-entry", "Selected path is a Git submodule, which lanes do not materialize: "+name+". Leave it out with --project or a profile.")
@@ -105,10 +111,13 @@ func validateTree(tree map[string]git.TreeEntry, selection model.Selection, requ
 		if entry.Kind != "blob" {
 			return nil, model.Fail(3, "unsupported-source-entry", "Selected path is a special Git tree entry that lanes do not materialize: "+name)
 		}
-		if entry.Size > model.MaxFileBytes() {
-			return nil, model.Fail(3, "unsupported-source-entry", fmt.Sprintf("Selected file is %d bytes, over the %d MiB file limit: %s. Raise WORKCOPY_MAX_FILE_MIB in the settings file, or leave the file out with --project or a profile.", entry.Size, model.MaxFileBytes()>>20, name))
+		if entry.Size > fileLimit {
+			return nil, model.Fail(3, "unsupported-source-entry", fmt.Sprintf("Selected file is %d bytes, over the %d MiB file limit: %s. Raise PARAGIT_MAX_FILE_MIB in the settings file, or leave the file out with --project or a profile.", entry.Size, fileLimit>>20, name))
 		}
 		names = append(names, name)
+		if maxPaths > 0 && len(names) > maxPaths {
+			return nil, model.Fail(3, "tree-too-large", fmt.Sprintf("Selection covers more than %d tracked paths; select narrower projects with --project or a profile", maxPaths))
+		}
 	}
 	if err := validatePortableNames(names); err != nil {
 		return nil, err
@@ -145,7 +154,7 @@ func (e *Engine) Create(ctx context.Context, name string, options CreateOptions,
 				Exit:       3,
 				Code:       "temp-work-root-refused",
 				Message:    fmt.Sprintf("Refusing to create lane %q inside temporary directory %s (matched %s): temporary directories can be wiped before work is merged, losing changes.", name, e.WorkRoot, tempRoot),
-				Suggestion: "Choose a persistent lane root outside temp (for example C:\\workcopy-lanes or ~/workcopy-lanes), or pass --allow-temp-root / allowTempRoot=true ONLY if the user has explicitly agreed to a temporary lane.",
+				Suggestion: "Choose a persistent lane root outside temp (for example C:\\paragit-lanes or ~/paragit-lanes), or pass --allow-temp-root / allowTempRoot=true ONLY if the user has explicitly agreed to a temporary lane.",
 			}
 		}
 	}
@@ -176,7 +185,7 @@ func (e *Engine) Create(ctx context.Context, name string, options CreateOptions,
 	if err != nil {
 		return report, err
 	}
-	names, err := validateTree(tree, selection, true)
+	names, err := e.validateTree(tree, selection, true)
 	if err != nil {
 		return report, err
 	}
@@ -190,7 +199,11 @@ func (e *Engine) Create(ctx context.Context, name string, options CreateOptions,
 	} else if !os.IsNotExist(err) {
 		return report, err
 	}
-	report.Plan = &Plan{Action: "create", Files: names, FileCount: len(names), Effects: []string{"Read the pinned commit, not the working checkout", "Materialize selected tracked source without a .git entry"}}
+	materializedEffect := "Materialize selected tracked source without a .git entry"
+	if options.LocalGit {
+		materializedEffect = "Materialize selected tracked source with an isolated standalone local .git repository"
+	}
+	report.Plan = &Plan{Action: "create", Files: names, FileCount: len(names), Effects: []string{"Read the pinned commit, not the working checkout", materializedEffect}}
 	for _, name := range names {
 		report.Plan.SourceBytes += tree[name].Size
 	}
@@ -286,21 +299,17 @@ func (e *Engine) Create(ctx context.Context, name string, options CreateOptions,
 	if err = e.Repository.Pin(ctx, id, commit); err != nil {
 		return report, err
 	}
-	record := registration{SchemaVersion: 1, ID: id, Name: name, CommonGitDir: e.Repository.CommonDir, Path: destination, Phase: "creating", Branch: branch, Seed: &next}
+	record := registration{SchemaVersion: 1, ID: id, Name: name, CommonGitDir: e.Repository.CommonDir, RepositoryRoot: e.Repository.Root, Path: destination, Phase: "creating", Branch: branch, Seed: &next}
 	if err = saveRegistration(registry, record); err != nil {
 		return report, err
 	}
+	creating := next
+	creating.Manifest.Phase = "creating"
+	report.Workspace = view(creating)
 	if err = registry.MkdirAll(name, 0700); err != nil {
 		return report, err
 	}
 	if err = e.finishCreation(ctx, record); err != nil {
-		if ctx.Err() != nil {
-			// Whatever failed first, the operation was cut off, and what failed after
-			// the cut (a staged object that was never written, a half-made directory)
-			// is a consequence and not a cause. Report the cancellation alone, in a form
-			// callers recognise, so a low-level file error never stands in for it.
-			return report, fmt.Errorf("creation was interrupted and its recovery state was kept. Run recover to finish it; if recover keeps failing, the owner can discard the partly created lane with destroy %s --force: %w", name, ctx.Err())
-		}
 		return report, fmt.Errorf("creation did not finish and its recovery state was kept. Run recover to retry; if the cause is permanent (the message below says why), discard the partly created lane with destroy %s --force: %w", name, err)
 	}
 	record.Phase = "ready"
@@ -317,6 +326,9 @@ func (e *Engine) Create(ctx context.Context, name string, options CreateOptions,
 		if summary != nil {
 			// The record says what was chosen; the report keeps why it was chosen.
 			summary.AgentsSource = creationSelection.Source
+			if options.LocalGit && len(summary.Added) > 0 {
+				_ = appendLocalGitExclude(destination, summary.Added)
+			}
 		}
 		if warning != "" {
 			report.Warnings = append(report.Warnings, warning)
@@ -325,56 +337,106 @@ func (e *Engine) Create(ctx context.Context, name string, options CreateOptions,
 		}
 	}
 	if options.LocalGit {
-		if err = e.initLaneGit(ctx, destination, commit, report.AgentContext); err != nil {
-			return report, err
-		}
 		report.Message += " Initialized isolated local .git repository (not a worktree; no remote)."
 	}
 	return report, nil
 }
 
+func appendLocalGitExclude(laneDir string, added []string) error {
+	excludePath := filepath.Join(laneDir, ".git", "info", "exclude")
+	existing, err := os.ReadFile(excludePath)
+	if err != nil {
+		return err
+	}
+	var out strings.Builder
+	out.Write(existing)
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		out.WriteByte('\n')
+	}
+	for _, p := range added {
+		out.WriteString("/" + p + "\n")
+	}
+	return os.WriteFile(excludePath, []byte(out.String()), 0600)
+}
+
 // initLaneGit initializes a standalone, isolated local Git repository inside
 // the lane directory so edits can be tracked locally without creating a worktree
 // or linking to the source repository.
-func (e *Engine) initLaneGit(ctx context.Context, laneDir, commit string, agentCtx *ContextReport) error {
-	if _, err := e.Repository.Run(ctx, laneDir, nil, "init", "-q", "-b", "main"); err != nil {
-		return err
+func (e *Engine) initLaneGit(ctx context.Context, laneRoot *fsops.Root, commit string, baselineFiles []string) (string, error) {
+	if info, statErr := laneRoot.Lstat(".git"); statErr == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", model.Fail(3, "lane-git-not-standalone", "Lane .git must be a standalone directory, not a worktree gitfile")
+		}
+		// Clean a partial .git directory left by an interrupted creation before re-initializing.
+		files, dirs, walkErr := collectEntriesForForceDelete(laneRoot)
+		if walkErr != nil {
+			return "", walkErr
+		}
+		for name := range files {
+			if strings.HasPrefix(name, ".git/") {
+				if err := removeWithReadOnlyClear(laneRoot, name, false, true); err != nil {
+					return "", err
+				}
+			}
+		}
+		sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+		for _, dir := range dirs {
+			if dir == ".git" || strings.HasPrefix(dir, ".git/") {
+				if err := removeWithReadOnlyClear(laneRoot, dir, true, true); err != nil {
+					return "", err
+				}
+			}
+		}
+	} else if !os.IsNotExist(statErr) {
+		return "", statErr
+	}
+	laneDir := laneRoot.Path
+	if _, err := e.Repository.Run(ctx, laneDir, nil, "init", "-q", "--template=", "-b", "main"); err != nil {
+		return "", err
 	}
 	gitDir := filepath.Join(laneDir, ".git")
 	info, err := os.Lstat(gitDir)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !info.IsDir() {
-		return model.Fail(3, "lane-git-not-standalone", "Lane .git must be a standalone directory, not a worktree gitfile")
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", model.Fail(3, "lane-git-not-standalone", "Lane .git must be a standalone directory, not a worktree gitfile")
 	}
 	if _, altErr := os.Lstat(filepath.Join(gitDir, "objects", "info", "alternates")); altErr == nil {
-		return model.Fail(3, "lane-git-alternates-forbidden", "Lane .git must not share object alternates with another repository")
-	}
-	var exclude strings.Builder
-	exclude.WriteString(".workcopy/\n")
-	if agentCtx != nil {
-		for _, path := range agentCtx.Added {
-			exclude.WriteString("/" + path + "\n")
-		}
+		return "", model.Fail(3, "lane-git-alternates-forbidden", "Lane .git must not share object alternates with another repository")
 	}
 	if err := os.MkdirAll(filepath.Join(gitDir, "info"), 0700); err != nil {
-		return err
+		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(gitDir, "info", "exclude"), []byte(exclude.String()), 0600); err != nil {
-		return err
+	if err := os.WriteFile(filepath.Join(gitDir, "info", "exclude"), []byte(".paragit/\n"), 0600); err != nil {
+		return "", err
 	}
-	if _, err := e.Repository.Run(ctx, laneDir, nil, "add", "-A"); err != nil {
-		return err
+	if len(baselineFiles) > 0 {
+		sorted := append([]string(nil), baselineFiles...)
+		sort.Strings(sorted)
+		pathInput := []byte(strings.Join(sorted, "\x00") + "\x00")
+		if _, err := e.Repository.Run(ctx, laneDir, pathInput,
+			"-c", "filter.lfs.clean=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false",
+			"add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return "", err
+		}
 	}
 	short := commit
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	if _, err := e.Repository.Run(ctx, laneDir, nil, "-c", "user.name=Workcopy", "-c", "user.email=workcopy@localhost", "commit", "-q", "--allow-empty", "-m", "workcopy: baseline "+short); err != nil {
-		return err
+	if _, err := e.Repository.Run(ctx, laneDir, nil, "-c", "user.name=ParaGit", "-c", "user.email=paragit@example.invalid", "commit", "-q", "--allow-empty", "-m", "paragit: baseline "+short); err != nil {
+		return "", err
 	}
-	return nil
+	out, err := e.Repository.Run(ctx, laneDir, nil, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	headOID := strings.TrimSpace(string(out))
+	if !git.ValidObjectID(headOID) {
+		return "", fmt.Errorf("invalid local lane Git HEAD %q", headOID)
+	}
+	return headOID, nil
 }
 
 // findNameCollision asks the lane volume whether any two selected paths are one
@@ -413,7 +475,7 @@ func (e *Engine) finishCreation(ctx context.Context, record registration) error 
 	if record.Seed == nil {
 		return fmt.Errorf("creation seed is missing")
 	}
-	root, err := fsops.OpenRoot(record.Path)
+	root, err := e.openFileRoot(record.Path)
 	if err != nil {
 		return err
 	}
@@ -445,49 +507,78 @@ func (e *Engine) finishCreation(ctx context.Context, record registration) error 
 	if snapshot.Manifest.ID != record.ID {
 		return fmt.Errorf("creation identity mismatch")
 	}
+	total := len(record.Seed.Baseline.Files)
+	objects.progress = func(done int) { reportProgress(ctx, "Creating lane files", done, total) }
 	if _, err = root.Lstat(state.JournalPath); err == nil {
-		return store.Recover()
+		if err = store.Recover(ctx); err != nil {
+			return err
+		}
+		snapshot, err = store.Load()
+		if err != nil {
+			return err
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if snapshot.Manifest.Phase == "ready" {
-		return nil
-	}
-	tx, err := store.Begin(*record.Seed)
-	if err != nil {
-		return err
-	}
-	names := []string{}
-	for name := range record.Seed.Baseline.Files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	// Contents come straight from Git when the transaction is applied, and
-	// progress is reported as they are read, which is the write phase itself.
-	objects.progress = func(done int) { reportProgress(ctx, "Creating lane files", done, len(names)) }
-	reportProgress(ctx, "Creating lane files", 0, len(names))
-	for _, name := range names {
-		if err = tx.AddFromObject(name, model.FileVersion{Kind: model.Missing}, record.Seed.Baseline.Files[name]); err != nil {
+	if snapshot.Manifest.Phase != "ready" {
+		tx, err := store.Begin(*record.Seed)
+		if err != nil {
+			return err
+		}
+		names := []string{}
+		for name := range record.Seed.Baseline.Files {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		// Contents come straight from Git when the transaction is applied, and
+		// progress is reported as they are read, which is the write phase itself.
+		reportProgress(ctx, "Creating lane files", 0, len(names))
+		for _, name := range names {
+			if err = tx.AddFromObject(name, model.FileVersion{Kind: model.Missing}, record.Seed.Baseline.Files[name]); err != nil {
+				return err
+			}
+		}
+		if err = tx.Prepare(ctx); err != nil {
+			return err
+		}
+		if err = tx.Apply(ctx); err != nil {
+			return err
+		}
+		snapshot, err = store.Load()
+		if err != nil {
 			return err
 		}
 	}
-	if err = tx.Prepare(); err != nil {
-		return err
+	if snapshot.Manifest.LocalGit && snapshot.Manifest.LocalGitBaseline == "" {
+		baseline := make([]string, 0, len(snapshot.Baseline.Files))
+		for name, v := range snapshot.Baseline.Files {
+			if v.Exists() {
+				baseline = append(baseline, name)
+			}
+		}
+		headOID, gitErr := e.initLaneGit(ctx, root, snapshot.Manifest.SyncedCommit, baseline)
+		if gitErr != nil {
+			return gitErr
+		}
+		snapshot.Manifest.LocalGitBaseline = headOID
+		if err = store.Save(snapshot); err != nil {
+			return err
+		}
 	}
-	return tx.Apply()
+	return nil
 }
 func (e *Engine) Expand(ctx context.Context, name string, requested []string, dryRun bool) (Report, error) {
 	report := Report{Command: "expand"}
 	if len(requested) == 0 {
 		return report, model.Fail(2, "projects-required", "Specify at least one project ID or relative source path")
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
 	if !dryRun {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
@@ -501,10 +592,6 @@ func (e *Engine) Expand(ctx context.Context, name string, requested []string, dr
 		report.Message = "The lane already includes all tracked source."
 		return report, nil
 	}
-	tree, err := e.Repository.Tree(ctx, opened.snapshot.Manifest.SyncedCommit)
-	if err != nil {
-		return report, err
-	}
 	catalog := project.Catalog{Projects: opened.snapshot.Manifest.Config.Projects}
 	combined := append(append([]string(nil), opened.snapshot.Manifest.Selection.Projects...), opened.snapshot.Manifest.Selection.Paths...)
 	combined = append(combined, requested...)
@@ -514,7 +601,11 @@ func (e *Engine) Expand(ctx context.Context, name string, requested []string, dr
 	}
 	selection.Include = opened.snapshot.Manifest.Selection.Include
 	selection.Exclude = opened.snapshot.Manifest.Selection.Exclude
-	names, err := validateTree(tree, selection, true)
+	tree, err := e.selectedTree(ctx, opened.snapshot.Manifest.SyncedCommit, selection)
+	if err != nil {
+		return report, err
+	}
+	names, err := e.validateTree(tree, selection, true)
 	if err != nil {
 		return report, err
 	}
@@ -558,7 +649,7 @@ func (e *Engine) Expand(ctx context.Context, name string, requested []string, dr
 				return report, model.Fail(3, "mapping-overlaps-source", "Detach the dependency mapping before expanding into it")
 			}
 		}
-		version, body, versionErr := entryVersionFrom(reader, tree[filename], plan.rule(filename))
+		version, _, versionErr := entryVersionFrom(reader, tree[filename], plan.rule(filename))
 		if versionErr != nil {
 			return report, versionErr
 		}
@@ -568,11 +659,6 @@ func (e *Engine) Expand(ctx context.Context, name string, requested []string, dr
 			return report, readErr
 		}
 		next.Baseline.Files[filename] = version
-		if !version.Large() {
-			if _, err = opened.store.PutBlob(body); err != nil {
-				return report, err
-			}
-		}
 		values = append(values, addition{filename, version})
 	}
 	tx, err := opened.store.Begin(next)
@@ -580,14 +666,14 @@ func (e *Engine) Expand(ctx context.Context, name string, requested []string, dr
 		return report, err
 	}
 	for _, v := range values {
-		if err = tx.AddStaged(v.name, model.FileVersion{}, v.version, false); err != nil {
+		if err = tx.AddFromObject(v.name, model.FileVersion{}, v.version); err != nil {
 			return report, err
 		}
 	}
-	if err = tx.Prepare(); err != nil {
+	if err = tx.Prepare(ctx); err != nil {
 		return report, err
 	}
-	if err = tx.Apply(); err != nil {
+	if err = tx.Apply(ctx); err != nil {
 		return report, err
 	}
 	report.Workspace = view(next)
@@ -606,7 +692,7 @@ func validatePortableNames(names []string) error {
 		parts := strings.Split(name, "/")
 		for n := 1; n <= len(parts); n++ {
 			prefix := strings.Join(parts[:n], "/")
-			fold := strings.ToLower(prefix)
+			fold := unicodeFold(prefix)
 			if previous := caseNames[fold]; previous != "" && previous != prefix {
 				return model.Fail(3, "case-collision", "Source paths collide on case-insensitive filesystems: "+previous+" and "+prefix)
 			}
@@ -614,4 +700,19 @@ func validatePortableNames(names []string) error {
 		}
 	}
 	return nil
+}
+
+func unicodeFold(value string) string {
+	var out strings.Builder
+	out.Grow(len(value))
+	for _, r := range value {
+		minRune := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < minRune {
+				minRune = f
+			}
+		}
+		out.WriteRune(minRune)
+	}
+	return out.String()
 }

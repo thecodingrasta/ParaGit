@@ -13,7 +13,7 @@ This page records local evidence and the checks contributors can repeat. The CI 
 | Go, Node and .NET | Small selected-project fixtures built and tested in lanes; this does not certify arbitrary repositories |
 | Linux WSL / Debian, ext4 | Full suite with `-race` passed natively with Go 1.27.4, Node 26.13.1 and .NET SDK 11.0.100 (lanes and repositories on the WSL filesystem), including the WSL side of the interop tests and both lane fixtures. The toolchains were installed under the user's home directory with no system changes. The drvfs run (repository and lanes on a Windows drive) passed except two tests that failed when the whole suite ran at once, while WSL's 2 GB swap was exhausted; a temporary-directory cleanup reported `cannot allocate memory`. Both tests passed when run alone |
 | Linux WSL / Debian, `/mnt/c` drvfs without metadata | The failing environment of WC-001/WC-004: every new file reports mode 777. v0.1.3 shows phantom modifications on almost every lane test; the current code passes the workspace, state, file-system, line-ending and Git suites with `-race` with repository and lanes both on that mount. Only the Debian instance was exercised, not Windows-side Git interop |
-| macOS | Cloud CI is the only evidence: `macos-latest` (Apple silicon) and `macos-15-intel` run the full gate on every push. Nothing in this pass was executed on a Mac, so macOS behaviour of the new line-ending, file-mode and parallel-I/O code is unconfirmed until those jobs have run |
+| macOS | `macos-latest` (Apple silicon) and `macos-15-intel` run the full race-enabled gate on pull requests, pushes to `main`, `master` and `stabilization/**`, and manual dispatch. Native results for a candidate are established by its own CI run |
 | Other architectures | Cross-compilation only unless a native runner explicitly executes the checks |
 | Case-only filename collision | Tested on every platform by writing the two paths straight into Git's object store, so the case-insensitive volume does not need to hold them; the refusal is exit 3 `case-collision` naming both paths |
 
@@ -22,12 +22,25 @@ The clean-source Windows gate passed with Go 1.27.4, Node 26.13.1, the .NET SDK 
 Repeat the native gate with both lane fixtures enabled:
 
 ```powershell
-$env:WORKCOPY_DOTNET_LANE_ACCEPTANCE = '1'
-$env:WORKCOPY_NODE_LANE_ACCEPTANCE = '1'
+$env:PARAGIT_DOTNET_LANE_ACCEPTANCE = '1'
+$env:PARAGIT_NODE_LANE_ACCEPTANCE = '1'
 go run ./tools/dev validate
 ```
 
 The .NET fixture restores pinned test packages into disposable storage. Obtain approval for network access before running it locally. Node runs tiny offline fixture scripts without installation. GitHub CI enables these fixtures explicitly.
+
+## macOS CI coverage
+
+Both Mac runners execute `go run ./tools/dev validate`, including all workspace, state and CLI/MCP acceptance tests. The ecosystem job separately enables the Node and .NET fixtures on each architecture.
+
+| Area | Representative tests in the native jobs |
+| --- | --- |
+| Status inventory and raw hashing | `TestStatusInventoriesMappedLaneOnceAndReportsNewInputs`, `TestStatusHashesSameSizeRawEditsWithRestoredTimestamp`, `TestVersionOnlyMatchesFullRead` |
+| Cross-process review coordination and lane replacement | `TestConcurrentProcessesKeepLanesIndependent`, `TestWorktreeFreeReviewDoesNotNeedRegistryLock`, `TestReloadLockedRejectsReplacedDirectoryWithSameManifest` |
+| Sync mode, checkout policy and recovery | `TestSyncAppliesUpstreamModeWithoutChangingBlob`, `TestSyncAppliesAttributeOnlyCheckoutChange`, `TestSyncRequiresResolutionForEditedFileWhenNormalizationChanges`, `TestRecoverPreparedCheckoutOnlyChange`, `TestKilledSyncAndReviewRecoverWithConvertedFiles`, `TestMCPCreateToolDeadlineLeavesRecoverableJournal` |
+| Sources with symlinks and case-colliding names | `TestReviewWritesLateDirectoryBeforeEarlySymlink` and the source/path refusal fixtures. The symlink test reports a skip if the runner filesystem cannot create source symlinks. |
+
+Review the applicable checks on both Mac architectures before relying on native qualification. Windows junctions, Win32 paths and WSL interoperability remain platform-specific tests. The timing jobs are informational.
 
 ## Repository shapes, refusals and setups
 
@@ -43,7 +56,7 @@ The .NET fixture restores pinned test packages into disposable storage. Obtain a
 | 1,200 files in nested directories; a path longer than Windows `MAX_PATH` | Scale and long-path handling |
 | Executable files and relative symbolic links (where the account can create links) | Mode and link preservation through a full lifecycle |
 
-The refusal tests check the exit code, the stable error code, that the message names the path and the way out, that nothing was created, and that the advertised workaround works: no commits, bare repository, not a repository, unknown branch; submodules, files over the configured size limit, 17 kinds of unportable path (reserved Windows names, `:`, `?`, `*`, `<`, `|`, trailing dot or space, `.git` and `.workcopy` components, backslashes), case-only collisions, eight kinds of unsafe symbolic link, canonically equivalent Unicode names, lane names that try to escape the root or are reserved, case-variant lane names, symbolic links on an account that cannot create them, and a missing Git identity (including that the same receipt commits once an identity is supplied through the environment). The same codes are checked over MCP.
+The refusal tests check the exit code, the stable error code, that the message names the path and the way out, that nothing was created, and that the advertised workaround works: no commits, bare repository, not a repository, unknown branch; submodules, files over the configured size limit, 17 kinds of unportable path (reserved Windows names, `:`, `?`, `*`, `<`, `|`, trailing dot or space, `.git` and `.paragit` components, backslashes), case-only collisions, eight kinds of unsafe symbolic link, canonically equivalent Unicode names, lane names that try to escape the root or are reserved, case-variant lane names, symbolic links on an account that cannot create them, and a missing Git identity (including that the same receipt commits once an identity is supplied through the environment). The same codes are checked over MCP.
 
 Each fix was also checked by removing it and confirming the matching test fails.
 
@@ -52,14 +65,14 @@ Each fix was also checked by removing it and confirming the matching test fails.
 | Windows 11, NTFS, Git 2.56 | Full gate with `-race`, both lane fixtures, and all of the above passed |
 | WSL Debian ext4, Git 2.47 | Full `-race` suite with both lane fixtures passed in about one minute |
 | WSL Debian, repository and lanes on `/mnt/c` without metadata (every file reports mode 777) | Engine packages and the whole acceptance package passed; slow, as documented in [WSL](wsl.md) |
-| WSL Debian, strictly sequential I/O (`WORKCOPY_IO_WORKERS=1`) | Passed |
+| WSL Debian, strictly sequential I/O (`PARAGIT_IO_WORKERS=1`) | Passed |
 | Windows Git against Linux Git, both directions (`tests/interop`) | Passed |
 | Windows with a hosted runner's Git configuration (`core.autocrlf=true` globally) | Full gate passed; this configuration reproduced the shallow-clone CI failure before the fix |
 | macOS (Apple silicon and Intel) | Not run locally; the first CI run passed everything except the Unicode-name test, which exposed the unfinished-lane and name-collision fixes described in the changelog. The same tests run in the CI gate; the canonically-equivalent-Unicode test is the one most likely to behave differently there, because APFS treats `é` written two ways as one file |
 
 ### Reproducing a hosted runner's Git configuration
 
-A developer machine and a hosted runner configure Git differently, and a test that passes on one can fail on the other. The Windows runners install Git for Windows with `core.autocrlf=true` at system level, so a repository without its own setting (a plain `git clone`, for instance) gets CRLF checkouts, and Workcopy correctly mirrors that. Fixtures built with `testutil.NewRepository` pin `core.autocrlf=false` locally; anything else must pin its own. To run the suite the way the runner sees it, give the test process a global Git configuration in a scratch home directory:
+A developer machine and a hosted runner configure Git differently, and a test that passes on one can fail on the other. The Windows runners install Git for Windows with `core.autocrlf=true` at system level, so a repository without its own setting (a plain `git clone`, for instance) gets CRLF checkouts, and ParaGit correctly mirrors that. Fixtures built with `testutil.NewRepository` pin `core.autocrlf=false` locally; anything else must pin its own. To run the suite the way the runner sees it, give the test process a global Git configuration in a scratch home directory:
 
 ```powershell
 $scratch = Join-Path $env:TEMP 'runner-home'; New-Item -ItemType Directory -Force $scratch | Out-Null
@@ -80,25 +93,27 @@ curl -fsSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
 bash dotnet-install.sh --version 11.0.100 --install-dir ~/tools/dotnet --no-path
 # Node 26.13.1 (current LTS) from https://nodejs.org/dist/ (linux-x64 tarball), unpacked to ~/tools/node26
 export PATH=$HOME/tools/node26/bin:$HOME/tools/dotnet:$PATH DOTNET_ROOT=$HOME/tools/dotnet
-WORKCOPY_DOTNET_LANE_ACCEPTANCE=1 WORKCOPY_NODE_LANE_ACCEPTANCE=1 go test ./tests/acceptance -run 'TestSelectedDotNet|TestSelectedNode' -count=1 -v
+PARAGIT_DOTNET_LANE_ACCEPTANCE=1 PARAGIT_NODE_LANE_ACCEPTANCE=1 go test ./tests/acceptance -run 'TestSelectedDotNet|TestSelectedNode' -count=1 -v
 ```
 
-The .NET fixture restores pinned packages from NuGet, so it needs network access. On Debian the SDK fails to start without ICU (`Couldn''t find a valid ICU package`); install `libicu-dev` rather than switching globalization off, so the test matches a real setup. The fixture targets `net8.0`: with only the 10.0 runtime installed, `dotnet test` fails with "You must install or update .NET to run this application", which is a missing runtime, not a Workcopy fault.
+The .NET fixture restores pinned packages from NuGet, so it needs network access. On Debian the SDK fails to start without ICU (`Couldn''t find a valid ICU package`); install `libicu-dev` rather than switching globalization off, so the test matches a real setup. The fixture targets `net11.0`. Install a matching SDK and runtime before running this test locally.
 
-If the `TEMP` directory of the machine running the tests lies inside a Git checkout, every lane root is refused as `workspace-inside-repository`. That is Workcopy's safety rule working; point `TEMP` or `TMPDIR` at a directory outside any repository.
+If the `TEMP` directory of the machine running the tests lies inside a Git checkout, every lane root is refused as `workspace-inside-repository`. That is ParaGit's safety rule working; point `TEMP` or `TMPDIR` at a directory outside any repository.
 ## Daily use: the second work report
 
 Evidence for the fixes to WC-016 to WC-022 and for several repositories in use at once. Native runs on one Windows host (Go 1.27.3, Git 2.56 for Windows, Defender real-time protection on) and one WSL 2 Debian distribution on the same machine. macOS was not run by the author; it is covered only by the hosted runners in the [CI gates](#ci-gates).
 
 | What | How it was checked |
 | --- | --- |
-| Interrupted `create` in an `eol=crlf` repository recovers (WC-018, WC-019) | The real binary is killed at proportional points during `create`, `sync` and `destroy` (`tests/acceptance/kill_matrix_test.go`); `recover` must finish with the same bytes and no `.workcopy-tmp-*` file left or reported. Removing the fix reproduces the reported `file-changed` |
+| Interrupted `create` in an `eol=crlf` repository recovers (WC-018, WC-019) | The real binary is killed at proportional points during `create`, `sync` and `destroy` (`tests/acceptance/kill_matrix_test.go`); `recover` must finish with the same bytes and no `.paragit-tmp-*` file left or reported. Removing the fix reproduces the reported `file-changed` |
 | A deadline reports `cancelled` (WC-020) | Engine test cuts `create` after 1, 64 and 256 operations and a deadline; no OS error text may appear in the message, the cancellation must satisfy `errors.Is`, and `recover` must complete each lane |
 | Files over 64 MiB (WC-017) | Real-size files through the shipped executable: nine 82,100,244-byte files in a discard path and a 70 MiB tracked asset through create, edit, status, sync, review, commit and destroy; the hard limit and its setting are tested at their boundaries. With the fix removed, `destroy` fails with exit 5 exactly as reported |
-| Long review paths (WC-016) | A real `git.exe` reproduces the "Filename too long" listing with `core.longpaths` off and shows Workcopy's own Git is unaffected; the warning text is checked in `merge` and `doctor` |
+| Long review paths (WC-016) | A real `git.exe` reproduces the "Filename too long" listing with `core.longpaths` off and shows ParaGit's own Git is unaffected; the warning text is checked in `merge` and `doctor` |
+
+The current regression suite verifies that recovery preserves external line-ending edits and only removes transaction-owned temporary paths. CLI and MCP path tests include spaces in the lane root. The WSL interoperability fixture checks the documented `WSLENV` recipe using repository settings, repeated JSON calls and explicit overrides. The subprocess concurrency fixture runs 2, 4 and 8 workers and reports elapsed time, successful operations and expected writer-lock contention.
 | Plan size (WC-021) | 4,160-file dry run: 347 characters of JSON by default, 262,423 with `--include-files` |
 | Paths from both platforms (WC-022) | 24 translation cases and the mount-table parser as unit tests; `tests/interop` drives the Windows build from inside WSL with `/mnt/c/...` paths and no `wslpath` (answers come back as `/mnt/c/...`), and the Linux build inside WSL with `C:\...` paths (answers come back as `C:\...`), against a repository on NTFS |
-| Several repositories at once | Four repositories with three lanes each created by parallel processes; same lane names in different repositories; per-repository lane root and owner configuration from `.git/workcopy.env`, for the CLI and for MCP calls; one root shared by two repositories; two projects with two lanes each built and tested concurrently with their own toolchain output, `status` seeing only source edits and `destroy` needing no `--force` for build output |
+| Several repositories at once | Four repositories with three lanes each created by parallel processes; same lane names in different repositories; per-repository lane root and owner configuration from `.git/paragit.env`, for the CLI and for MCP calls; one root shared by two repositories; two projects with two lanes each built and tested concurrently with their own toolchain output, `status` seeing only source edits and `destroy` needing no `--force` for build output |
 
 A realistic loop on a synthetic repository of 4,125 tracked files with CRLF sources (`*.cs text eol=crlf`), one .NET project built with `dotnet build` inside the lane, and ten generated build files over 64 MiB, with the Windows build on NTFS and Defender on. Single run, seconds:
 
@@ -106,7 +121,7 @@ A realistic loop on a synthetic repository of 4,125 tracked files with CRLF sour
 | --- | --- |
 | `create --all` | 9 to 11 |
 | `share` (junction to a dependency directory) | 0.5 |
-| `dotnet build` in the lane, directory taken from `workcopy path` | 3.3 |
+| `dotnet build` in the lane, directory taken from `paragit path` | 3.3 |
 | `status` (two edited sources, about 900 MB of ignored build output present) | 5.0 |
 | `merge` (review) | 14.9 |
 | `destroy --force` of an edited lane | 5.3 |
@@ -118,7 +133,7 @@ Not checked: macOS at all by the author; Windows symbolic-link behaviour (the ac
 
 ## Measured performance
 
-`internal/workspace/lifecycle_bench_test.go` times create, status and review on a synthetic repository (`WORKCOPY_BENCH_FILES=4000 go test ./internal/workspace -run '^$' -bench LaneLifecycle -benchtime=1x`, with `TEMP`/`TMPDIR` pointing at the filesystem under test). Files are about 15 KB. All figures are single runs on one development machine with real-time antivirus on Windows. They show direction, not a benchmark suite.
+`internal/workspace/lifecycle_bench_test.go` (`BenchmarkLaneLifecycle` for worktree-free reviews and `BenchmarkLaneLifecycleWorktree` for `--worktree` reviews) times create, status, review and destroy on a synthetic repository (`PARAGIT_BENCH_FILES=4000 go test ./internal/workspace -run '^$' -bench BenchmarkLaneLifecycle -benchmem -benchtime=2x`, with `PARAGIT_BENCH_PACK=1` to test packed Git objects and `TEMP`/`TMPDIR` pointing at the filesystem under test). Each iteration destroys its temporary lane and reports averaged `create-s/op`, `status-s/op`, `review-s/op` and `destroy-s/op` metrics. Files are about 15 KB. All figures below are historical single-run measurements from an earlier development machine with real-time antivirus on Windows (before the default switched to worktree-free reviews). They show direction, not a benchmark guarantee.
 
 | Filesystem and size | Create | Status | Review |
 | --- | --- | --- | --- |
@@ -146,27 +161,27 @@ Cost of one filesystem call from a Go program, single thread, in milliseconds (5
 | `chmod` | 0.001 | 1.36 | 0.07 |
 | `remove` | 0.003 | 1.61 | 0.11 |
 
-- **Every call is a round trip to Windows**, and each path component is another walk: an `lstat` at depth 8 costs 2.1 ms against 0.4 ms at depth 1. Workcopy confines every path to the lane root, which costs more again (3.6 ms at depth 8; checking every parent directory costs 12.8 ms).
+- **Every call is a round trip to Windows**, and each path component is another walk: an `lstat` at depth 8 costs 2.1 ms against 0.4 ms at depth 1. ParaGit confines every path to the lane root, which costs more again (3.6 ms at depth 8; checking every parent directory costs 12.8 ms).
 - **Reads overlap, writes mostly do not.** With four workers `lstat` falls to 0.15 ms and a read to 0.33 ms, but create (1.4 ms) and `rename` (1.8 ms) only halve: the Windows side serialises metadata changes. That is why more workers did not help.
 - **Mount options are not a fix.** On extra mounts of `C:\`, `msize=262144` changed create from 1.45 to 1.24 ms and `lstat` from 0.13 to 0.11 ms; `cache=loose` halved `lstat` (0.13 to 0.06 ms) and left create and `rename` unchanged; the `metadata` option made no measurable difference. `cache=loose` also stops Linux noticing changes made from Windows, which a tool that coordinates people and agents should not accept.
-- **Inside Workcopy**, creating 1,000 files with repository and lane on `/mnt/c` spent per file: 28 `lstat` calls, one `rename` (5.7 ms), one create (2.7 ms), a wasted `remove` of the temporary file after the rename (2.3 ms), `close` 1.3 ms, `fsync` 1.0 ms. This release removed the wasted `remove` and the duplicate `lstat` checks (28 to 17 `lstat` calls per file). The wall-clock gain was a few percent: the work that remains is the create, `rename` and `close` that atomic replacement needs. A directory-trust cache that would skip re-checking parent directories was built, measured at about 6% on 9p, and not kept, because that gain did not justify weakening the per-operation parent check.
+- **Inside ParaGit**, creating 1,000 files with repository and lane on `/mnt/c` spent per file: 28 `lstat` calls, one `rename` (5.7 ms), one create (2.7 ms), a wasted `remove` of the temporary file after the rename (2.3 ms), `close` 1.3 ms, `fsync` 1.0 ms. This release removed the wasted `remove` and the duplicate `lstat` checks (28 to 17 `lstat` calls per file). The wall-clock gain was a few percent: the work that remains is the create, `rename` and `close` that atomic replacement needs. A directory-trust cache that would skip re-checking parent directories was built, measured at about 6% on 9p, and not kept, because that gain did not justify weakening the per-operation parent check.
 - **Loose Git objects make it worse.** The synthetic repository stores one file per object; creating 1,000 files took 15.9 s with them and 6.0 s after `git gc`. Real repositories are mostly packed.
 - **Not tested:** the effect of a Windows Defender exclusion for the repository (excluding a path needs administrator rights, which this session did not have).
 
-`go run ./tools/fsbench DIRECTORY` repeats the per-call measurements on any directory, and `WORKCOPY_BENCH_LANE_ROOT` places the lanes of the lifecycle benchmark on another filesystem than the repository.
+`go run ./tools/fsbench DIRECTORY` repeats the per-call and `os.Root` depth-8 measurements across 1, 4, 16 and 32 workers on any directory, and `PARAGIT_BENCH_LANE_ROOT` places the lanes of the lifecycle benchmark on another filesystem than the repository.
 
-What fixes it is moving the lane I/O off the mount. With the repository still on `/mnt/c` and lane storage on ext4 (`WORKCOPY_ROOT`), a packed 1,000-file repository:
+What fixes it is moving the lane I/O off the mount. With the repository still on `/mnt/c` and lane storage on ext4 (`PARAGIT_ROOT`), a packed 1,000-file repository:
 
 | | Create | Status | Review |
 | --- | --- | --- | --- |
 | Repository and lanes on `/mnt/c` | 6.4 s | 1.1 s | 8.8 s |
 | Repository on `/mnt/c`, lanes on ext4 | 0.46 s | 0.05 s | 0.75 s |
 
-The Windows `workcopy.exe` remains the right tool when Windows programs must open the lanes.
+The Windows `paragit.exe` remains the right tool when Windows programs must open the lanes.
 
 ## Interoperability and test coverage
 
-- **Windows Git versus Linux Git** (`tests/interop`, needs a machine with WSL). Both directions pass here: the Linux build and Linux Git driving a repository on a Windows drive next to the Windows build, and `workcopy.exe` driven from inside WSL with Windows paths. They check that both builds write identical bytes for attribute-fixed files, that a review made by Linux Git is reported `prunable` by Windows Git (the documented limitation, reproduced) and that `doctor` warns about it, that a review made by `workcopy.exe` is healthy for Windows Git, `WORKCOPY_GIT`, and the foreign-path messages. Hosted CI runners have no WSL, so these skip there.
+- **Windows Git versus Linux Git** (`tests/interop`, needs a machine with WSL). Both directions pass here: the Linux build and Linux Git driving a repository on a Windows drive next to the Windows build, and `paragit.exe` driven from inside WSL with Windows paths. They check that both builds write identical bytes for attribute-fixed files, that a review made by Linux Git is reported `prunable` by Windows Git (the documented limitation, reproduced) and that `doctor` warns about it, that a review made by `paragit.exe` is healthy for Windows Git, `PARAGIT_GIT`, and the foreign-path messages. Hosted CI runners have no WSL, so these skip there.
 - **Agent selection and configuration opt-in** are tested at four levels: the client-name table and selection precedence (`internal/agents`), the planner with negative cases for every refusal tier (`internal/agentctx`), lanes built by the engine for each tool including switching, legacy lanes and the destroy/review/commit contract (`internal/workspace`), real MCP sessions that announce `claude-code`, `codex-mcp-client`, `gemini-cli-mcp-client`, `Kiro CLI`, `opencode` and an unknown client (`internal/mcpserver`), and the real binary with the settings file and `--agent` (`tests/acceptance`). Each guard was also checked by breaking the code it protects and confirming a test fails. MCP tool schemas are checked to offer no argument that would let an agent widen what is copied.
 - **Every command and tool is exercised.** The acceptance package reads the command list from the binary's own help and fails if any command was not run through the real executable. The MCP package asks the server for its tool list and fails if any tool was not called. Both checks run on every full test run on every platform.
 - **.NET and Node** lane fixtures (.NET SDK 11.0.100 targeting net11.0; Node 26.13.1 with npm 12.2.2 declared) pass on Windows and WSL with the opt-in variables set. CI runs them on Linux, Windows and both macOS architectures; macOS was not run here.
@@ -176,12 +191,12 @@ The Windows `workcopy.exe` remains the right tool when Windows programs must ope
 `.github/workflows/ci.yml` runs:
 
 - Go 1.27.4 on Linux (x86-64 and arm64), Windows (x86-64) and macOS (Apple silicon and x86-64): formatting, vet, race tests, real CLI/MCP journeys, build and diagnostics.
-- A Linux job that loop-mounts a FAT volume reporting every file as executable (the WSL drvfs symptom, checked by the job itself before it relies on it) and runs the lane, review, commit and cleanup test on it, then runs the state and workspace suites with `WORKCOPY_IO_WORKERS=1` to show the worker pool changes no result. Hosted runners have no WSL, so path-direction and drive-warning logic is covered by unit tests instead.
+- A Linux job that loop-mounts a FAT volume reporting every file as executable (the WSL drvfs symptom, checked by the job itself before it relies on it) and runs the lane, review, commit and cleanup test on it, then runs the state and workspace suites with `PARAGIT_IO_WORKERS=1` to show the worker pool changes no result. Hosted runners have no WSL, so path-direction and drive-warning logic is covered by unit tests instead.
 - Explicit selected .NET restore/build/test and offline Node script fixtures on all three operating systems.
 - Current vulnerability database scanning. Scanner/network errors fail the job.
 - Native candidate bare executables, checksums and matching source, uploaded as temporary artifacts after native checks.
 
-Fixture restores in CI download only the fixture's pinned packages. Workcopy itself never restores packages or executes arbitrary build scripts. CI runner architectures can change; use each run's `go env`/runner evidence rather than infer architecture from an OS label.
+Fixture restores in CI download only the fixture's pinned packages. ParaGit itself never restores packages or executes arbitrary build scripts. CI runner architectures can change; use each run's `go env`/runner evidence rather than infer architecture from an OS label.
 
 ## Release qualification
 

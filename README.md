@@ -1,93 +1,118 @@
-# Workcopy
+# ParaGit
 
-**Give every developer and AI agent their own editable copy of the code. No Git risk. No shared working directory.**
+**Give every developer and AI agent their own editable folder of the code, isolated from your main checkout.**
 
-[![Native CI](https://github.com/thecodingrasta/workcopy/actions/workflows/ci.yml/badge.svg)](https://github.com/thecodingrasta/workcopy/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/thecodingrasta/workcopy?include_prereleases)](https://github.com/thecodingrasta/workcopy/releases)
+[![Native CI](https://github.com/thecodingrasta/paragit/actions/workflows/ci.yml/badge.svg)](https://github.com/thecodingrasta/paragit/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/thecodingrasta/paragit?include_prereleases)](https://github.com/thecodingrasta/paragit/releases)
 [![Licence: GPL v3 or later](https://img.shields.io/badge/licence-GPLv3%2B-blue.svg)](LICENSE)
 [![Go 1.27+](https://img.shields.io/badge/source-Go%201.27%2B-00ADD8.svg)](go.mod)
 [![MCP](https://img.shields.io/badge/MCP-stdio-6750A4.svg)](docs/mcp.md)
 
-Workcopy copies committed source into a plain folder called a **lane**. By default there is no `.git` inside it, so nothing can reset a branch, corrupt an index, or push anywhere. If you want local diff/commit tracking inside a lane, pass `--git` (`git: true` in MCP) to initialize a standalone local `.git` with no remotes and no link to your main repository. Edit, build, and test inside the lane. Reviews are worktree-free by default (with `--worktree` available if you want an on-disk review folder), and after you approve a combined review, Workcopy can land the selected lanes on your local branch.
+ParaGit copies committed source files into an isolated working folder called a **lane**. By default, a lane has no `.git` folder at all, so neither an agent nor a script can switch branches, reset history, corrupt your index, or push changes. If you want local diff and commit tracking inside a lane, pass `--git` (`git: true` in MCP) to create a standalone local `.git` with no remotes and no link back to your main repository.
 
-## Why it exists
+Edit, build, and run tests inside each lane. When work is ready, ParaGit reconciles upstream changes (`sync`), helps resolve any conflicts (`resolve`), prepares a worktree-free review by default (`merge` or `batch-review`), and lands only what you explicitly approve (`batch-land --approve`).
 
-Letting an agent run loose in your actual repository is risky: one bad `git reset` or branch switch and you've got a mess. A full `git clone` per worker is safe but wasteful on a big monorepo, and `git worktree` still links directly to your main `.git` directory and locks branches.
+## Why ParaGit
 
-Workcopy sits in between. It creates a lane from the last commit (not your uncommitted edits), copies only the projects a task needs, and hands back an isolated folder—Git-free by default, or with an isolated local `.git` when you pass `--git`. Work happens there. Reconciliation against upstream changes and the final review are separate steps you control.
+Running multiple AI agents or parallel tasks inside one Git checkout causes branch conflicts, broken builds, and accidental `git reset` mistakes. Full `git clone` per worker wastes disk and time on large repositories, while `git worktree` still shares your main `.git` directory and locks branches.
 
-## Workcopy vs. `git worktree`
+ParaGit sits in between:
 
-| | `git worktree` | Workcopy lane |
+| | `git worktree` | ParaGit lane |
 | --- | --- | --- |
 | Contains `.git` | Yes, linked to main `.git` | No by default; optional standalone local `.git` with `--git` (never a worktree) |
-| Branch locking | Can't check out a branch already in use elsewhere | None, lanes aren't linked checkouts |
-| What gets copied | Entire working tree for the branch | Only the projects you select |
-| Review step | None built in | Worktree-free review by default (`--worktree` optional) |
-| Agent risk | Can affect main branches, refs, or repo state | Isolated from main `.git`; no remotes |
-| Best for | One trusted developer, one extra branch | Several workers, human or AI, on one codebase |
+| Branch locking | Cannot check out a branch used elsewhere | None, lanes are not linked checkouts |
+| What gets copied | Entire repository tree | Only the projects and files you select |
+| Review and landing | None built in | Worktree-free review by default (`--worktree` optional) and approved `batch-land` |
+| Main repo impact | Can modify main refs, hooks, or repo state | Isolated from main `.git`; your dirty edits and staged index stay untouched |
+| Best for | One trusted developer, one extra branch | Several workers, human or AI, working on one codebase at once |
 
-Both tools write a copy of selected files to disk, and both duplicate build output (`bin`, `obj`, `node_modules`) per working copy. Workcopy doesn't deduplicate that either. The real difference is isolation: even with `--git`, a lane's `.git` has no remotes and no link to your main repository, so a runaway agent cannot corrupt your main branches or push anywhere.
-
-What actually keeps disk use down with Workcopy is **project selection**: on a monorepo, a lane only copies the projects a task needs, not the whole tree. Build output and package caches are not deduplicated by either tool.
+Both tools copy selected source files and keep build outputs (`bin`, `obj`, `node_modules`) inside each working copy rather than deduplicating build artifacts. ParaGit saves disk and time through **project selection**: on a monorepo, each lane only materializes the projects a task needs.
 
 ## Install
 
-Needs Git 2.43 or newer. Go is only needed to build from source.
+Requires **Git 2.43 or newer**. Go is only needed when building from source.
 
-1. Download your platform's `workcopy` executable and `SHA256SUMS` from [Releases](https://github.com/thecodingrasta/workcopy/releases).
-2. Verify the checksum, then put `workcopy` (or `workcopy.exe`) on your `PATH`. No archive to extract.
-3. Run `workcopy version` then `workcopy doctor` to confirm it works.
+1. Download your platform's `paragit` executable and `SHA256SUMS` from [Releases](https://github.com/thecodingrasta/paragit/releases).
+2. Verify the checksum, then place `paragit` (or `paragit.exe`) on your `PATH`.
+3. Run `paragit version` and `paragit doctor` to confirm your setup.
 
-[Install](docs/install.md) has the per-platform verification commands. Release assets are bare executables for Windows, Linux and macOS (x64 and arm64) with one `SHA256SUMS` covering every file. Old pre-release builds are not part of the repository; use the current release.
+See [Install](docs/install.md) for per-platform checksum verification commands.
 
-Building from source needs Go 1.27.4 or newer:
+Building from source requires **Go 1.27.4 or newer**:
 
 ```sh
 go run ./tools/dev setup
 go run ./tools/dev build
 ```
 
-The executable lands in `dist/`. `go run ./tools/dev install` copies it to `GOBIN`/`GOPATH/bin`; neither command touches your `PATH`.
+The binary is built in `dist/`. Run `go run ./tools/dev install` to copy it to `GOBIN`/`GOPATH/bin`. Neither command modifies your `PATH`.
 
-## Use Workcopy with an AI agent (MCP)
+## Quick start (human developers)
 
-The same executable runs as a local MCP server over stdio. No network listener, no separate install.
+Run from inside any Git repository with at least one commit (uncommitted work in your main checkout is ignored and left untouched):
 
-Codex, Claude Code, Kiro, Antigravity and most other MCP hosts all take the same `mcpServers` JSON block, just in different config files:
+```sh
+paragit doctor
+paragit create fix-parser --all
+paragit status fix-parser
+```
+
+`create` prints the new lane's folder path (or run `paragit path fix-parser` in scripts). Open that folder, edit files, and run builds or tests normally.
+
+Inside the lane folder (or anywhere with `--root` and the lane name):
+
+```sh
+paragit status
+paragit sync
+paragit merge
+```
+
+- `sync` pulls in local upstream commits from your main branch and flags any conflicts without overwriting your local edits.
+- `resolve` lets you resolve token-bound conflicts with `--use-local`, `--use-upstream`, `--delete`, or `--from-file`.
+- `merge` prepares a worktree-free review receipt by default (pass `--worktree` for an on-disk detached checkout, or `--commit --approve` to create a review commit).
+- `destroy` removes clean lanes safely while protecting local edits, untracked/ignored files (unless listed in `destroy.discard`), and unexported commits in `--git` lanes.
+
+See the [workflow guide](docs/workflow.md) and [command reference](docs/commands.md) for every flag and recovery command.
+
+## Quick start (AI agents via MCP)
+
+The same executable provides a local stdio MCP server (`21` tools) with no network listener and no extra install.
+
+Add this block to your MCP host config (Codex uses TOML; see [MCP guide](docs/mcp.md#codex)):
 
 ```json
 {
   "mcpServers": {
-    "workcopy": {
-      "command": "C:\\tools\\workcopy.exe",
-      "args": ["mcp", "--root", "C:\\workcopy-lanes", "--max-lanes", "32", "--reserve-mib", "8192"]
+    "paragit": {
+      "command": "C:\\tools\\paragit.exe",
+      "args": ["mcp", "--root", "C:\\paragit-lanes", "--max-lanes", "32", "--reserve-mib", "8192"]
     }
   }
 }
 ```
 
-Replace the executable path and `--root` (a private folder outside any Git checkout). On Linux/macOS use a native absolute path, e.g. `/opt/workcopy/workcopy`. One server handles multiple repositories, so no `--repo` is needed here.
+Replace the executable path and `--root` with a private directory outside any Git checkout (for example `/opt/paragit/paragit` and `~/paragit-lanes` on Linux/macOS). One server handles multiple repositories automatically.
 
 | Host | Config file |
 | --- | --- |
-| Codex | `~/.codex/config.toml` ([TOML format](docs/mcp.md#codex), not JSON) |
-| Claude Code | project `.mcp.json` or global settings |
+| Codex | `~/.codex/config.toml` ([TOML format](docs/mcp.md#codex)) |
+| Claude Code | Project `.mcp.json` or global settings |
 | Kiro | `.kiro/settings/mcp.json` or user settings |
-| Antigravity | its MCP server settings |
-| Other hosts | wherever that host reads `mcpServers` JSON |
+| Antigravity | MCP server settings |
+| Other hosts | Wherever the host reads `mcpServers` JSON |
 
-Restart the host after saving, then tell your agent:
+Restart the host, then tell your agent:
 
-> **"Use Workcopy MCP for this repository. Create a lane for my task, validate inside it and prepare a review for me."**
+> **"Use ParaGit MCP for this repository. Create a lane for my task, validate inside it, and prepare a review for me."**
 
-The agent discovers projects and previews each lane before creating it. It needs your approval for any dependency download; Workcopy itself never installs packages. You still review every result before integration. Full details, every tool and multi-repository setup: [MCP guide](docs/mcp.md). Multi-agent ownership and handoffs: [controller and worker prompts](docs/agents.md).
+MCP exposes read-only context, lane creation, status, sync, conflict inspection/resolution, review, and guarded cleanup, while never running arbitrary shell commands, force-destroying edits, or auto-landing commits onto your branch. See [MCP guide](docs/mcp.md) and [multi-agent prompts](docs/agents.md).
 
-## Agent Skills and plugins
+## Agent skills and plugins
 
-Workcopy includes canonical Agent Skills and native adapters for Claude Code, Antigravity, Cursor, OpenCode, Kiro, and VS Code/Copilot. The portable Agent Plugin uses the same local Go MCP server. Repository marketplace catalogs are prepared for Claude Code, Cursor, and GitHub Copilot. For current package, setup, and publication instructions, see the [Agent Plugin publication guide](docs/AGENT_PLUGIN_PUBLICATION.md).
+ParaGit ships six canonical Agent Skills and native plugin adapters for Claude Code, Antigravity, Cursor, OpenCode, Kiro, and VS Code/Copilot, plus marketplace catalogs for Claude Code, Cursor, and GitHub Copilot. See the [Agent Plugin publication guide](docs/AGENT_PLUGIN_PUBLICATION.md).
 
-Validate and package the distribution from source with Go:
+From source:
 
 ```sh
 go run ./tools/agentdist sync-skills
@@ -95,71 +120,52 @@ go run ./tools/agentdist validate
 go run ./tools/agentdist package --output dist
 ```
 
-The package command is included in the reviewed release workflow; it creates ZIPs and `AGENT_PLUGIN_SHA256SUMS` without publishing marketplace listings.
+## Review and land multiple lanes
 
-## Your first lane
-
-Run inside an existing Git repository with at least one commit:
+Combine work from multiple parallel lanes into a single candidate commit on your target branch:
 
 ```sh
-workcopy doctor
-workcopy create fix-parser --all
-workcopy status fix-parser
+paragit batch-review api-fix search-fix ui-fix --branch main
+paragit batch-land BATCH-ID --approve
+paragit batch-prune --all
 ```
 
-`status` prints the lane's folder path. Open it and edit normally. Lane creation only copies **committed** source, so commit anything you need first. Use `--root` to store the lane in a private folder outside any Git checkout.
+- `batch-review` combines the selected lane contributions in order without disturbing your working checkout (add `--worktree` if you want an on-disk folder to inspect).
+- `batch-land --approve` fast-forwards the checked-out local branch only after explicit approval, leaving unrelated staged, unstaged, and untracked files intact.
+- `batch-prune` cleans up landed batch receipts and unpins their `refs/paragit/*` commits once any materialized review worktree has been removed.
+- `batch-recover` completes interrupted batch review preparation or records confirmed landings.
 
-Inside the lane:
+## Large repositories and polyglot builds
+
+Select only what each task needs:
 
 ```sh
-workcopy status
-workcopy sync
-workcopy merge
+paragit discover
+paragit create api-fix --project src/Api --project src/Api.Tests --dry-run
+paragit create api-fix --project src/Api --project src/Api.Tests
 ```
 
-`sync` catches you up with upstream changes and flags conflicts to fix before re-running `merge`. `merge` doesn't commit anything; by default it prepares a worktree-free review receipt (pass `--worktree` if you want an unstaged review folder on disk). Inspect the changes yourself before deciding whether to bring them in. See the [workflow guide](docs/workflow.md) for approval, recovery and cleanup.
+- Narrow `--project` and `--profile` selections stream from repositories up to **1,000,000** tracked paths, while keeping materialized lanes and `--worktree` reviews bounded at **100,000** files.
+- Commit a `.paragit.json` file for repeatable team profiles; see [configuration guide](docs/configuration.md) and [monorepo example](examples/monorepo.paragit.json).
+- For `.NET` solutions, `paragit solution NAME --solution FILE.sln` generates a scoped `.slnf` filter under `.paragit/views` without rewriting the repository solution.
+- Use `paragit share` / `paragit unshare` (with `--trust-shared` and `--dependency-identity`) to link approved external dependency directories, and `paragit storage NAME` to inspect actual on-disk allocation and hard-link/block-clone support.
+- New lanes automatically receive a safe, filtered copy of untracked [agent instructions](docs/agent-context.md) (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules`, `.kiro/steering`, etc.), manageable with `paragit agent-context`.
 
-## Review and merge several lanes
+## Safety, recovery, and support
 
-Select the lanes you want in one review. Run from the target checkout and use the same workspace root used to create the lanes:
+- **Workflow isolation, not an OS sandbox**: Lanes prevent accidental Git operations on your main checkout; use OS permissions and host sandboxes for security isolation.
+- **Temporary-root protection**: ParaGit refuses to create lanes inside OS temp directories unless explicitly opted in with `--allow-temp-root` (`allowTempRoot: true` in MCP).
+- **Crash recovery**: Interrupted `create`, `expand`, `sync`, `merge`, `destroy`, and `batch-review` operations write recovery journals and resume cleanly via `paragit recover` or `paragit batch-recover`.
+- **Upfront refusals**: External Git filters (`filter=lfs`, `working-tree-encoding`, `ident`), submodules, unportable Windows/POSIX filenames, escaping symlinks, and files over `PARAGIT_MAX_FILE_MIB` (default 2 GiB; files over 64 MiB stream without buffering) are refused before creating anything ([troubleshooting](docs/troubleshooting.md#create-is-refused)).
+- **Local filesystems**: Network shares and cloud-synced drives are unsupported. Under WSL, keep lane storage on the WSL filesystem (`PARAGIT_ROOT`) for fast I/O, or drive the Windows binary natively ([WSL guide](docs/wsl.md)).
+- **Settings**: Store shared defaults (`PARAGIT_ROOT`, `PARAGIT_MAX_FILE_MIB`, `PARAGIT_TOOL_TIMEOUT`, `PARAGIT_AGENTS`, etc.) in one [settings file](docs/settings.md).
 
-```sh
-workcopy batch-review api-fix search-fix ui-fix --branch main
-workcopy batch-land BATCH-ID --approve
-```
-
-The agent prepares and validates one combined result against the current local branch. Inspect the combined diff and explicitly approve its batch ID before landing. Unrelated local edits can stay in the checkout. If Git finds an overlapping local file, the review is retained and landing is blocked. See the [batch workflow](docs/workflow.md#review-and-land-several-lanes) for conflict resolution, approval and recovery.
-
-## Large repositories
-
-Select only the projects a task needs instead of copying everything:
-
-```sh
-workcopy discover
-workcopy create api-fix --project src/Api --project src/Api.Tests --dry-run
-workcopy create api-fix --project src/Api --project src/Api.Tests
-```
-
-Use the project IDs or paths `discover` reports. Check the dry-run's selected files and warnings before creating the lane for real. For repeatable selections, commit a `.workcopy.json` profile and use `--profile`; see the [configuration guide](docs/configuration.md) and [a 25-project example](examples/monorepo.workcopy.json).
-
-Build and test inside the lane. Workcopy doesn't run scripts or install packages. Keep `bin`, `obj`, `node_modules` and other build output lane-local; never point two lanes at the same output directory. Package manager caches usually already live outside lanes and get reused automatically. See [storage](docs/storage.md) for the full picture.
-
-## Safety and support
-
-- Lanes are workflow boundaries, not security sandboxes. Use host/OS permissions when real isolation matters.
-- Workcopy refuses to create lanes inside temporary directories (`/tmp`, `%TEMP%`, `AppData\Local\Temp`) unless explicitly approved with `--allow-temp-root` (`allowTempRoot: true` in MCP), so unmerged work isn't lost to temp cleanup.
-- `destroy` protects uncommitted contributions and conflicts. `--force` discards your own changes, never shared targets.
-- Local filesystems only. Network shares and cloud-synced folders aren't supported. Under WSL, a repository on `/mnt/c` is slow with the Linux build because every file call crosses to Windows: keep lane storage on the WSL filesystem (`WORKCOPY_ROOT`; about 12 times faster), or use the Windows build. [Which setup to use, what it costs and why](docs/wsl.md).
-- Git filters, LFS, submodules, tracked files over the `WORKCOPY_MAX_FILE_MIB` limit (default 2 GiB; files over 64 MiB are streamed, never loaded whole), and repos over 100,000 tracked paths are rejected explicitly, as are tracked paths that cannot be written safely on every platform (reserved Windows names, `:`, trailing dots, `.git`). Each refusal names the path and the fix, and happens before anything is written ([refusals](docs/troubleshooting.md#create-is-refused)).
-
-Preferences you would otherwise repeat on every command or server definition (lane location, owner config, timeouts, limits, Git program, agent-context rules) live in one [settings file](docs/settings.md). New lanes also receive a lean, safe copy of your untracked [agent instructions](docs/agent-context.md) (AGENTS.md, steering, rules, skills for Kiro, Claude, Codex, Gemini, Cursor and more).
-
-See [validation status](docs/validation.md) for what's been tested natively versus compiled only. Read [SECURITY.md](SECURITY.md), [troubleshooting](docs/troubleshooting.md) and [SUPPORT.md](SUPPORT.md) before filing an issue.
+See [validation status](docs/validation.md), [SECURITY.md](SECURITY.md), [troubleshooting](docs/troubleshooting.md), and [SUPPORT.md](SUPPORT.md).
 
 ## Contribute
 
-Bug reports, platform validation and doc fixes welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). CI runs formatting, vet, race tests, CLI/MCP workflows and a vulnerability scan. Maintainers review and publish releases; nothing publishes automatically.
+Bug reports, platform validation, and documentation improvements are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-[GNU GPL v3 or later](LICENSE), see [COPYRIGHT](COPYRIGHT). Dependency licences in [third-party notices](THIRD_PARTY_NOTICES.md). Binary downloads include matching source.
+[GNU GPL v3 or later](LICENSE). See [COPYRIGHT](COPYRIGHT) and [third-party notices](THIRD_PARTY_NOTICES.md). Release binary downloads include matching source archives.

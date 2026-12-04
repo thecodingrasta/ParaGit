@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "paragit",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "description": "Manage explicitly scoped, Git-free development lanes and prepare changes for human review with ParaGit.",
   "author": {"name": "ParaGit maintainers"},
   "homepage": "https://github.com/thecodingrasta/ParaGit",

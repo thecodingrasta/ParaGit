@@ -3,12 +3,73 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/state"
+	"paragit/internal/testutil"
 )
+
+func TestReviewWritesLateDirectoryBeforeEarlySymlink(t *testing.T) {
+	root, err := fsops.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err = root.ProbeSymlink(); err != nil {
+		t.Skipf("source symlinks unavailable: %v", err)
+	}
+	source, err := fsops.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	store := state.New(source)
+	fileBody, linkBody := []byte("payload"), []byte("z-directory")
+	for _, body := range [][]byte{fileBody, linkBody} {
+		if _, err = store.PutBlob(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt := model.Review{
+		ID: "0123456789abcdef0123456789abcdef", OwnedWrites: true,
+		Files: map[string]model.FileVersion{"a-link": model.Version(model.Symlink, 0120000, linkBody)},
+	}
+	fileVersion := model.Version(model.Regular, 0644, fileBody)
+	names := []string{"a-link"}
+	for i := 0; i < 256; i++ {
+		name := fmt.Sprintf("filler-%03d.txt", i)
+		names = append(names, name)
+		receipt.Files[name] = fileVersion
+	}
+	const last = "z-directory/file.txt"
+	names = append(names, last)
+	receipt.Files[last] = fileVersion
+	var checked bool
+	ctx := WithProgress(t.Context(), func(_ string, complete, total int) {
+		if complete == total-1 {
+			if _, err := root.Lstat(last); err != nil {
+				t.Errorf("late directory was not ready for the link: %v", err)
+			}
+			checked = true
+		}
+	})
+	if err = (&Engine{}).materializeReview(ctx, root, nil, store, receipt, names); err != nil {
+		t.Fatal(err)
+	}
+	if !checked {
+		t.Fatal("no progress boundary separated regular files from links")
+	}
+	if got, readErr := os.ReadFile(filepath.Join(root.Path, "a-link", "file.txt")); readErr != nil || string(got) != string(fileBody) {
+		t.Fatalf("review directory symlink is unusable: %q %v", got, readErr)
+	}
+}
 
 func gitAt(t *testing.T, directory string, args ...string) string {
 	t.Helper()
@@ -41,6 +102,9 @@ func TestWorktreeFreeMergeAndCommit(t *testing.T) {
 	}
 	if got := r.Git("show", committed.Review.Commit+":b.txt"); got != "worktree-free change" {
 		t.Fatalf("committed content mismatch: %q", got)
+	}
+	if got := r.Git("rev-parse", "refs/paragit/"+committed.Workspace.ID+"/"+committed.Review.Commit); got != committed.Review.Commit {
+		t.Fatalf("worktree-free review commit is not retained: %q", got)
 	}
 }
 func TestReviewAndExplicitCommitPreserveDirtyMainCheckout(t *testing.T) {
@@ -140,7 +204,7 @@ func TestCommitRecoveryPreservesNewStagedChanges(t *testing.T) {
 	tree := gitAt(t, receipt.Path, "rev-parse", "HEAD^{tree}")
 	receipt.Commit = gitAt(t, receipt.Path, "commit-tree", tree, "-p", receipt.BaseCommit, "-m", "fixture pending")
 	receipt.State = "committing"
-	opened, err := e.openLane("task")
+	opened, err := e.openLane(t.Context(), "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +235,7 @@ func TestPreparationRecoveryPreservesNewStagedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt := *report.Review
-	opened, err := e.openLane("task")
+	opened, err := e.openLane(t.Context(), "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,5 +251,56 @@ func TestPreparationRecoveryPreservesNewStagedChanges(t *testing.T) {
 	}
 	if got := gitAt(t, receipt.Path, "write-tree"); got != indexTree {
 		t.Fatal("recovery changed staged contribution")
+	}
+}
+
+func TestDeletedAdditionInvalidatesReviewReceiptAndUnselectedRepoFilesReuseCleanly(t *testing.T) {
+	r := testutil.NewRepository(t)
+	r.Write("src/app/main.go", "package app\n")
+	r.Write("docs/readme.md", "unselected tracked file\n")
+	r.Commit("base")
+	e, err := New(t.Context(), r.Path, filepath.Join(r.Parent, "lanes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := e.Create(t.Context(), "task", CreateOptions{AllowTempRoot: true, Projects: []string{"src/app"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane := created.Workspace.Path
+	if err = os.WriteFile(filepath.Join(lane, "src", "app", "main.go"), []byte("package app\n// edited\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mistake := filepath.Join(lane, "src", "app", "mistake.txt")
+	if err = os.WriteFile(mistake, []byte("unintended\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	first, err := e.Merge(t.Context(), "task", MergeOptions{Worktree: true}, false)
+	if err != nil || first.Review == nil {
+		t.Fatalf("first review failed: %+v %v", first, err)
+	}
+	reused, err := e.Merge(t.Context(), "task", MergeOptions{Worktree: true}, false)
+	if err != nil || reused.Review == nil || reused.Review.ID != first.Review.ID {
+		t.Fatalf("unchanged partial-selection review should be reused: %+v %v", reused, err)
+	}
+	if reused.Workspace == nil || reused.Generation == 0 {
+		t.Fatalf("reused review report missing workspace/generation: %+v", reused)
+	}
+	if err = os.Remove(mistake); err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.Merge(t.Context(), "task", MergeOptions{Worktree: true}, false)
+	if err != nil || second.Review == nil {
+		t.Fatalf("second review failed: %+v %v", second, err)
+	}
+	if second.Review.ID == first.Review.ID {
+		t.Fatalf("reused stale review receipt %s after deleting added file", first.Review.ID)
+	}
+	committed, err := e.Merge(t.Context(), "task", MergeOptions{Commit: true, Approve: true, ReviewID: second.Review.ID, Message: "clean review"}, false)
+	if err != nil || committed.Review == nil {
+		t.Fatalf("commit second review failed: %+v %v", committed, err)
+	}
+	if _, showErr := e.Repository.Run(t.Context(), r.Path, nil, "cat-file", "-e", committed.Review.Commit+":src/app/mistake.txt"); showErr == nil {
+		t.Fatal("deleted file leaked into committed review")
 	}
 }

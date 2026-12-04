@@ -4,18 +4,46 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
+
+func TestSettingsPathStyleRendersWholePathAndFileOrigin(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("this case exercises Windows drive paths with embedded spaces")
+	}
+	root := filepath.Join(t.TempDir(), "lane root", "nested")
+	settingsFile := filepath.Join(t.TempDir(), "settings space", "preferences.env")
+	if err := os.MkdirAll(filepath.Dir(settingsFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsFile, []byte("PARAGIT_ROOT="+root+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wsl := func(name string) string {
+		return "/mnt/" + strings.ToLower(name[:1]) + strings.ReplaceAll(name[2:], `\`, "/")
+	}
+	show := invoke(t, t.TempDir(), 0, "settings", "--settings", settingsFile, "--path-style", "wsl")
+	for _, setting := range show.Settings {
+		if setting.Key == "PARAGIT_ROOT" {
+			if len(setting.Values) != 1 || setting.Values[0] != wsl(root) || setting.Origin != wsl(settingsFile) {
+				t.Fatalf("root settings response: %+v", setting)
+			}
+			return
+		}
+	}
+	t.Fatal("root setting is missing")
+}
 
 // Commands that no other acceptance test ran through the shipped binary.
 func TestVersionLegacyAndSolutionThroughTheBinary(t *testing.T) {
 	out, _, code := run(t, t.TempDir(), nil, "version", "--json")
 	var version workspace.Report
-	if code != 0 || json.Unmarshal([]byte(out), &version) != nil || !strings.HasPrefix(version.Message, "Workcopy ") {
+	if code != 0 || json.Unmarshal([]byte(out), &version) != nil || !strings.HasPrefix(version.Message, "ParaGit ") {
 		t.Fatalf("version: %d %s", code, out)
 	}
 	if _, _, code = run(t, t.TempDir(), nil, "version", "extra", "--json"); code != 2 {
@@ -24,10 +52,10 @@ func TestVersionLegacyAndSolutionThroughTheBinary(t *testing.T) {
 
 	// legacy: read-only inventory of an old lane's metadata, and a clear failure otherwise.
 	old := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(old, ".workcopy"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(old, ".paragit"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(old, ".workcopy", "baseline.json"), []byte(`{"v":1}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(old, ".paragit", "baseline.json"), []byte(`{"v":1}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	out, _, code = run(t, t.TempDir(), nil, "legacy", "--workspace", old, "--json")
@@ -35,7 +63,7 @@ func TestVersionLegacyAndSolutionThroughTheBinary(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &legacy) != nil || !strings.Contains(legacy.Message, "baseline.json") || !strings.Contains(legacy.Message, "no adoption") {
 		t.Fatalf("legacy: %d %s", code, out)
 	}
-	if body, _ := os.ReadFile(filepath.Join(old, ".workcopy", "baseline.json")); string(body) != `{"v":1}` {
+	if body, _ := os.ReadFile(filepath.Join(old, ".paragit", "baseline.json")); string(body) != `{"v":1}` {
 		t.Fatal("legacy inspection must not change anything")
 	}
 	if out, _, code = run(t, t.TempDir(), nil, "legacy", "--workspace", t.TempDir(), "--json"); code != 3 || errorCode(t, out) != "legacy-metadata-not-found" {
@@ -70,13 +98,13 @@ func TestSettingsPrecedenceAndInitThroughTheBinary(t *testing.T) {
 	fileRoot := filepath.Join(r.Parent, "from-file")
 	envRoot := filepath.Join(r.Parent, "from-env")
 	flagRoot := filepath.Join(r.Parent, "from-flag")
-	file := filepath.Join(r.Parent, "workcopy.env")
-	if err := os.WriteFile(file, []byte("# my preferences\nWORKCOPY_ROOT="+fileRoot+"\nWORKCOPY_JSON=on\nWORKCOPY_TOOL_TIMEOUT=15m\n"), 0600); err != nil {
+	file := filepath.Join(r.Parent, "paragit.env")
+	if err := os.WriteFile(file, []byte("# my preferences\nPARAGIT_ROOT="+fileRoot+"\nPARAGIT_JSON=on\nPARAGIT_TOOL_TIMEOUT=15m\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	useFile := []string{"WORKCOPY_SETTINGS=" + file}
+	useFile := []string{"PARAGIT_SETTINGS=" + file}
 
-	// WORKCOPY_JSON=on makes JSON the default, and WORKCOPY_ROOT places the lane.
+	// PARAGIT_JSON=on makes JSON the default, and PARAGIT_ROOT places the lane.
 	out, _, code := run(t, r.Path, useFile, "create", "l1", "--all")
 	var created workspace.Report
 	if code != 0 || json.Unmarshal([]byte(out), &created) != nil || !strings.HasPrefix(created.Workspace.Path, fileRoot) {
@@ -94,57 +122,57 @@ func TestSettingsPrecedenceAndInitThroughTheBinary(t *testing.T) {
 		}
 		return result
 	}
-	if got := show(useFile)["WORKCOPY_ROOT"]; got.Source != "file" || got.Value != fileRoot || got.Origin != file {
+	if got := show(useFile)["PARAGIT_ROOT"]; got.Source != "file" || got.Value != fileRoot || got.Origin != file {
 		t.Fatalf("root from the file: %+v", got)
 	}
-	if got := show(useFile)["WORKCOPY_TOOL_TIMEOUT"]; got.Value != "15m" || got.Source != "file" {
+	if got := show(useFile)["PARAGIT_TOOL_TIMEOUT"]; got.Value != "15m" || got.Source != "file" {
 		t.Fatalf("timeout from the file: %+v", got)
 	}
-	if got := show(useFile)["WORKCOPY_MAX_LANES"]; got.Source != "default" || got.Value != "32" {
+	if got := show(useFile)["PARAGIT_MAX_LANES"]; got.Source != "default" || got.Value != "32" {
 		t.Fatalf("untouched keys keep their defaults: %+v", got)
 	}
-	if got := show(append([]string{"WORKCOPY_ROOT=" + envRoot}, useFile...))["WORKCOPY_ROOT"]; got.Source != "environment" || got.Value != envRoot {
+	if got := show(append([]string{"PARAGIT_ROOT=" + envRoot}, useFile...))["PARAGIT_ROOT"]; got.Source != "environment" || got.Value != envRoot {
 		t.Fatalf("the environment beats the file: %+v", got)
 	}
-	if got := show(append([]string{"WORKCOPY_ROOT=" + envRoot}, useFile...), "--root", flagRoot)["WORKCOPY_ROOT"]; got.Source != "flag" || got.Value != flagRoot {
+	if got := show(append([]string{"PARAGIT_ROOT=" + envRoot}, useFile...), "--root", flagRoot)["PARAGIT_ROOT"]; got.Source != "flag" || got.Value != flagRoot {
 		t.Fatalf("a flag beats the environment: %+v", got)
 	}
 	// list honours the same precedence when deciding where lanes live.
 	if out, _, code = run(t, r.Path, useFile, "list"); code != 0 || !strings.Contains(out, "l1") {
 		t.Fatalf("list should find the lane under the file's root: %d %s", code, out)
 	}
-	if out, _, code = run(t, r.Path, append([]string{"WORKCOPY_ROOT=" + envRoot}, useFile...), "list"); code != 0 || strings.Contains(out, "l1") {
+	if out, _, code = run(t, r.Path, append([]string{"PARAGIT_ROOT=" + envRoot}, useFile...), "list"); code != 0 || strings.Contains(out, "l1") {
 		t.Fatalf("the environment root has no lanes: %d %s", code, out)
 	}
 
 	// Mistakes are named, not ignored.
-	for name, body := range map[string]string{"typo": "WORKCOPY_TOOL_TIMEOT=5m\n", "range": "WORKCOPY_TOOL_TIMEOUT=1s\n", "syntax": "WORKCOPY_ROOT\n"} {
+	for name, body := range map[string]string{"typo": "PARAGIT_TOOL_TIMEOT=5m\n", "range": "PARAGIT_TOOL_TIMEOUT=1s\n", "syntax": "PARAGIT_ROOT\n"} {
 		bad := filepath.Join(r.Parent, name+".env")
 		if err := os.WriteFile(bad, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		out, _, code = run(t, r.Path, []string{"WORKCOPY_SETTINGS=" + bad}, "list", "--json")
+		out, _, code = run(t, r.Path, []string{"PARAGIT_SETTINGS=" + bad}, "list", "--json")
 		if code != 2 {
 			t.Errorf("%s: want exit 2, got %d %s", name, code, out)
 		}
 	}
-	if out, _, code = run(t, r.Path, []string{"WORKCOPY_SETTINGS=" + filepath.Join(r.Parent, "absent.env")}, "list", "--json"); code != 2 || errorCode(t, out) != "settings-file-not-found" {
+	if out, _, code = run(t, r.Path, []string{"PARAGIT_SETTINGS=" + filepath.Join(r.Parent, "absent.env")}, "list", "--json"); code != 2 || errorCode(t, out) != "settings-file-not-found" {
 		t.Fatalf("an explicitly named missing file is an error: %d %s", code, out)
 	}
 
 	// --init writes a commented template once and never overwrites.
-	fresh := filepath.Join(r.Parent, "init", "workcopy.env")
+	fresh := filepath.Join(r.Parent, "init", "paragit.env")
 	if out, _, code = run(t, r.Path, nil, "settings", "--init", "--settings", fresh, "--json"); code != 0 {
 		t.Fatalf("init: %d %s", code, out)
 	}
 	template, err := os.ReadFile(fresh)
-	if err != nil || !strings.Contains(string(template), "# WORKCOPY_TOOL_TIMEOUT=") || !strings.Contains(string(template), "Precedence") {
+	if err != nil || !strings.Contains(string(template), "# PARAGIT_TOOL_TIMEOUT=") || !strings.Contains(string(template), "Precedence") {
 		t.Fatalf("template: %v", err)
 	}
 	if out, _, code = run(t, r.Path, nil, "settings", "--init", "--settings", fresh, "--json"); code != 3 || errorCode(t, out) != "settings-file-exists" {
 		t.Fatalf("init must not overwrite: %d %s", code, out)
 	}
-	if out, _, code = run(t, r.Path, nil, "settings", "--settings", fresh); code != 0 || !strings.Contains(out, "WORKCOPY_AGENT_CONTEXT_INCLUDE") {
+	if out, _, code = run(t, r.Path, nil, "settings", "--settings", fresh); code != 0 || !strings.Contains(out, "PARAGIT_AGENT_CONTEXT_INCLUDE") {
 		t.Fatalf("human settings output: %d %s", code, out)
 	}
 }
@@ -165,11 +193,11 @@ func TestAgentContextThroughTheBinary(t *testing.T) {
 	} {
 		r.Write(name, body)
 	}
-	file := filepath.Join(r.Parent, "workcopy.env")
+	file := filepath.Join(r.Parent, "paragit.env")
 	if err := os.WriteFile(file, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"WORKCOPY_SETTINGS=" + file}
+	env := []string{"PARAGIT_SETTINGS=" + file}
 	root := filepath.Join(r.Parent, "lanes")
 
 	out, _, code := run(t, r.Path, env, "agent-context", "--json")
@@ -181,7 +209,7 @@ func TestAgentContextThroughTheBinary(t *testing.T) {
 		t.Fatalf("preview should list two files, one candidate and name the settings file: %s", out)
 	}
 	human, _, _ := run(t, r.Path, env, "agent-context")
-	if !strings.Contains(human, ".kiro/steering/product.md") || !strings.Contains(human, "Candidate: .newtool") || !strings.Contains(human, "WORKCOPY_AGENT_CONTEXT_INCLUDE") {
+	if !strings.Contains(human, ".kiro/steering/product.md") || !strings.Contains(human, "Candidate: .newtool") || !strings.Contains(human, "PARAGIT_AGENT_CONTEXT_INCLUDE") {
 		t.Fatalf("human output must show files, candidates and how to change them:\n%s", human)
 	}
 
@@ -196,7 +224,7 @@ func TestAgentContextThroughTheBinary(t *testing.T) {
 	}
 
 	// The owner opts the new tool in once, in the settings file.
-	if err := os.WriteFile(file, []byte("WORKCOPY_AGENT_CONTEXT_INCLUDE=.newtool/rules/**\n"), 0600); err != nil {
+	if err := os.WriteFile(file, []byte("PARAGIT_AGENT_CONTEXT_INCLUDE=.newtool/rules/**\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if out, _, code = run(t, lane, env, "agent-context", "--refresh", "--dry-run", "--json"); code != 0 {
@@ -245,11 +273,11 @@ func TestAgentSelectionAndConfigOptInThroughTheBinary(t *testing.T) {
 	} {
 		r.Write(name, body)
 	}
-	file := filepath.Join(r.Parent, "workcopy.env")
-	if err := os.WriteFile(file, []byte("WORKCOPY_AGENTS=kiro\n"), 0600); err != nil {
+	file := filepath.Join(r.Parent, "paragit.env")
+	if err := os.WriteFile(file, []byte("PARAGIT_AGENTS=kiro\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"WORKCOPY_SETTINGS=" + file}
+	env := []string{"PARAGIT_SETTINGS=" + file}
 	root := filepath.Join(r.Parent, "lanes")
 	has := func(lane, name string) bool {
 		_, err := os.Stat(filepath.Join(lane, filepath.FromSlash(name)))
@@ -271,7 +299,7 @@ func TestAgentSelectionAndConfigOptInThroughTheBinary(t *testing.T) {
 	if !has(lane, ".codex/prompts/p.md") || !has(lane, ".claude/agents/r.md") || has(lane, ".kiro/steering/product.md") {
 		t.Fatal("the lane holds the wrong tools")
 	}
-	if shown, _, _ := run(t, r.Path, env, "settings", "--agent", "gemini"); !strings.Contains(shown, "WORKCOPY_AGENTS") || !strings.Contains(shown, "[flag]") {
+	if shown, _, _ := run(t, r.Path, env, "settings", "--agent", "gemini"); !strings.Contains(shown, "PARAGIT_AGENTS") || !strings.Contains(shown, "[flag]") {
 		t.Fatalf("settings shows the flag as the source:\n%s", shown)
 	}
 
@@ -296,7 +324,7 @@ func TestAgentSelectionAndConfigOptInThroughTheBinary(t *testing.T) {
 	}
 
 	// Configuration opt-in is read from the owner's file only.
-	optIn := "WORKCOPY_AGENTS=kiro\nWORKCOPY_AGENT_CONTEXT_CONFIG=.kiro/settings/mcp.json;.mytool/.env;.mytool/server.key\nWORKCOPY_AGENT_CONTEXT_SECRETS=.mytool/.env;.mytool/server.key\n"
+	optIn := "PARAGIT_AGENTS=kiro\nPARAGIT_AGENT_CONTEXT_CONFIG=.kiro/settings/mcp.json;.mytool/.env;.mytool/server.key\nPARAGIT_AGENT_CONTEXT_SECRETS=.mytool/.env;.mytool/server.key\n"
 	if err := os.WriteFile(file, []byte(optIn), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -321,14 +349,14 @@ func TestAgentSelectionAndConfigOptInThroughTheBinary(t *testing.T) {
 	}
 
 	// A wildcard in the secrets list is rejected before anything is copied.
-	if err := os.WriteFile(file, []byte("WORKCOPY_AGENT_CONTEXT_SECRETS=.mytool/*\n"), 0600); err != nil {
+	if err := os.WriteFile(file, []byte("PARAGIT_AGENT_CONTEXT_SECRETS=.mytool/*\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if out, _, code = run(t, r.Path, env, "agent-context", "--json"); code != 2 || errorCode(t, out) != "invalid-setting" || !strings.Contains(out, "WORKCOPY_AGENT_CONTEXT_SECRETS") {
+	if out, _, code = run(t, r.Path, env, "agent-context", "--json"); code != 2 || errorCode(t, out) != "invalid-setting" || !strings.Contains(out, "PARAGIT_AGENT_CONTEXT_SECRETS") {
 		t.Fatalf("a wildcard secrets entry is an invalid setting: %d %s", code, out)
 	}
 	// So is a configuration pattern that begins with a wildcard.
-	if err := os.WriteFile(file, []byte("WORKCOPY_AGENT_CONTEXT_CONFIG=**/*.json\n"), 0600); err != nil {
+	if err := os.WriteFile(file, []byte("PARAGIT_AGENT_CONTEXT_CONFIG=**/*.json\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if out, _, code = run(t, r.Path, env, "agent-context", "--json"); code != 2 || errorCode(t, out) != "invalid-setting" {

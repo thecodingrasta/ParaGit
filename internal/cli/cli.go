@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/settings"
-	"workcopy/internal/workspace"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/settings"
+	"paragit/internal/workspace"
 )
 
 var Version = "dev"
@@ -58,7 +58,7 @@ func Run(ctx context.Context, input []string, stdout, stderr io.Writer) int {
 		if len(parsed.positionals) != 0 {
 			return writeResult(stdout, stderr, jsonMode, workspace.Report{Command: "version"}, usage(errors.New("version takes no positional arguments")))
 		}
-		return writeResult(stdout, stderr, jsonMode, workspace.Report{Command: "version", Message: "Workcopy " + Version + " (" + runtime.GOOS + "/" + runtime.GOARCH + ", " + runtime.Version() + ")"}, nil)
+		return writeResult(stdout, stderr, jsonMode, workspace.Report{Command: "version", Message: "ParaGit " + Version + " (" + runtime.GOOS + "/" + runtime.GOARCH + ", " + runtime.Version() + ")"}, nil)
 	}
 	ctx, _ = fsops.WithRecorder(ctx)
 	resolved, loadErr := loadSettings(parsed)
@@ -92,7 +92,7 @@ func Run(ctx context.Context, input []string, stdout, stderr io.Writer) int {
 
 // renderPaths writes the paths in a result in the form the caller used, so an
 // agent that passed /mnt/c/... is told /mnt/c/... and not C:\... It never changes
-// file content, which is the caller's data and not Workcopy's to edit.
+// file content, which is the caller's data and not ParaGit's to edit.
 func renderPaths(ctx context.Context, resolved *settings.Resolved, report workspace.Report, err error) (workspace.Report, error) {
 	form := fsops.StyleFor(ctx, resolved.String(settings.PathStyle))
 	if form == fsops.FormNative {
@@ -101,6 +101,7 @@ func renderPaths(ctx context.Context, resolved *settings.Resolved, report worksp
 	content := report.Content
 	report.Content = nil
 	report = fsops.RenderCopy(report, form)
+	report.Settings = settings.RenderEntries(report.Settings, form)
 	report.Content = content
 	return report, fsops.RenderError(err, form)
 }
@@ -118,7 +119,7 @@ func writeResult(stdout, stderr io.Writer, jsonMode bool, report workspace.Repor
 			result.ExitCode = failure.Exit
 			result.Error = &operationError{Code: failure.Code, Message: failure.Message, Suggestion: failure.Suggestion}
 		}
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			result.ExitCode = 3
 			result.Error.Code = "cancelled"
 		}
@@ -145,7 +146,7 @@ func writeResult(stdout, stderr io.Writer, jsonMode bool, report workspace.Repor
 		fmt.Fprintln(stdout, report.Message)
 	}
 	if report.Workspace != nil && report.Command == "path" {
-		// Bare, so a script can say cd "$(workcopy path NAME)".
+		// Bare, so a script can say cd "$(paragit path NAME)".
 		fmt.Fprintln(stdout, report.Workspace.Path)
 	} else if report.Workspace != nil {
 		fmt.Fprintf(stdout, "Workspace: %s\n", report.Workspace.Path)
@@ -183,7 +184,7 @@ func writeResult(stdout, stderr io.Writer, jsonMode bool, report workspace.Repor
 			}
 		}
 		for _, candidate := range context.Candidates {
-			fmt.Fprintf(stdout, "Candidate: %s (%d files, %s); add it with WORKCOPY_AGENT_CONTEXT_INCLUDE to copy it\n", candidate.Path, candidate.Files, candidate.Hint)
+			fmt.Fprintf(stdout, "Candidate: %s (%d files, %s); add it with PARAGIT_AGENT_CONTEXT_INCLUDE to copy it\n", candidate.Path, candidate.Files, candidate.Hint)
 		}
 		if report.Command == "agent-context" {
 			for _, file := range context.Included {
@@ -321,10 +322,52 @@ func locateTarget(a arguments, resolved *settings.Resolved) (target, error) {
 	if root == "" {
 		root = resolved.String(settings.Root)
 	}
+	if repository == "" && root != "" && !cwdInGitRepository() {
+		if candidate := laneCandidate(a); candidate != "" {
+			if inferred := workspace.InferRepositoryFromRoot(root, candidate); inferred != "" {
+				repository = inferred
+			}
+		}
+	}
 	if repository == "" {
 		repository = "."
 	}
 	return target{repository: repository, root: root, name: name, current: current}, nil
+}
+
+func cwdInGitRepository() bool {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	for current := cwd; ; current = filepath.Dir(current) {
+		if _, statErr := os.Lstat(filepath.Join(current, ".git")); statErr == nil {
+			return true
+		}
+		if filepath.Dir(current) == current {
+			return false
+		}
+	}
+}
+
+func laneCandidate(a arguments) string {
+	if explicit := a.value("name"); explicit != "" {
+		return explicit
+	}
+	switch a.command {
+	case "create", "list", "discover", "batch-review", "batch-land", "batch-recover", "batch-prune", "doctor", "settings", "legacy":
+		return ""
+	case "resolve", "content":
+		if len(a.positionals) > 1 {
+			return a.positionals[0]
+		}
+		return ""
+	default:
+		if len(a.positionals) > 0 {
+			return a.positionals[0]
+		}
+		return ""
+	}
 }
 
 func execute(ctx context.Context, a arguments, resolved *settings.Resolved) (workspace.Report, error) {
@@ -334,13 +377,13 @@ func execute(ctx context.Context, a arguments, resolved *settings.Resolved) (wor
 		"expand": "project include-files", "status": "", "path": "", "storage": "", "sync": "agent include-files", "list": "", "destroy": "force",
 		"resolve": "use-local use-upstream delete from-file expect-conflict expect-local",
 		"merge":   "commit approve review message no-commit include-files worktree", "content": "side offset limit",
-		"batch-review": "branch from-file include-files worktree", "batch-land": "approve", "batch-recover": "",
+		"batch-review": "branch from-file include-files worktree", "batch-land": "approve", "batch-recover": "", "batch-prune": "all",
 		"recover": "abandon-review", "share": "path target dependency-identity trust-shared", "unshare": "path",
 		"solution": "solution", "discover": "config", "doctor": "", "legacy": "", "settings": "init project-file agent", "agent-context": "refresh agent",
 	}
 	flags, known := allowed[a.command]
 	if !known {
-		return empty, usage(fmt.Errorf("unknown command %q; run workcopy --help", a.command))
+		return empty, usage(fmt.Errorf("unknown command %q; run paragit --help", a.command))
 	}
 	if err := a.allowed(flags); err != nil {
 		return empty, usage(err)
@@ -360,7 +403,7 @@ func execute(ctx context.Context, a arguments, resolved *settings.Resolved) (wor
 		return showSettings(ctx, a, resolved)
 	}
 	if a.command == "doctor" {
-		return doctor(ctx, a)
+		return doctor(ctx, a, resolved)
 	}
 	if a.command == "legacy" {
 		return inspectLegacy(a)
@@ -372,13 +415,35 @@ func execute(ctx context.Context, a arguments, resolved *settings.Resolved) (wor
 	repository, root, name := found.repository, found.root, found.name
 	// Usage errors come before anything touches the repository, so a malformed
 	// command is reported the same way from any directory.
-	batchCommand := a.command == "batch-review" || a.command == "batch-land" || a.command == "batch-recover"
+	batchCommand := a.command == "batch-review" || a.command == "batch-land" || a.command == "batch-recover" || a.command == "batch-prune"
 	positional := append([]string(nil), a.positionals...)
-	if !batchCommand && a.command != "list" && a.command != "discover" && name == "" && len(positional) > 0 {
-		name, positional = positional[0], positional[1:]
+	if !batchCommand && a.command != "list" && a.command != "discover" {
+		explicit := a.value("name")
+		operands := 0
+		switch a.command {
+		case "resolve", "content":
+			operands = 1
+		case "expand":
+			// In-lane project names are positional operands too. Outside a
+			// lane the first argument is the name. Inside, repeated --project
+			// or --name disambiguates the explicit form.
+			if found.current != nil && len(a.values["project"]) == 0 &&
+				(len(positional) < 2 || positional[0] != found.current.Name) {
+				operands = len(positional)
+			}
+		}
+		if explicit == "" && len(positional) > operands {
+			explicit, positional = positional[0], positional[1:]
+		}
+		if explicit != "" {
+			if a.command != "create" && found.current != nil && explicit != found.current.Name {
+				return empty, usage(fmt.Errorf("lane %q conflicts with current lane %q; run from the main checkout to target a different lane", explicit, found.current.Name))
+			}
+			name = explicit
+		}
 	}
 	if !batchCommand && a.command != "list" && a.command != "discover" && a.command != "agent-context" && name == "" {
-		return empty, usage(errors.New("specify a lane name, --name, or run from inside a Workcopy lane"))
+		return empty, usage(errors.New("specify a lane name, --name, or run from inside a ParaGit lane"))
 	}
 	engine, err := workspace.New(ctx, repository, root)
 	if err != nil {
@@ -387,7 +452,7 @@ func execute(ctx context.Context, a arguments, resolved *settings.Resolved) (wor
 	if resolved, engine, err = applyProjectSettings(ctx, a, resolved, found, engine); err != nil {
 		return empty, err
 	}
-	engine.Settings = resolved
+	engine.SetSettings(resolved)
 	configFile := a.value("config")
 	if configFile == "" {
 		configFile = resolved.String(settings.Config)
@@ -425,6 +490,8 @@ func execute(ctx context.Context, a arguments, resolved *settings.Resolved) (wor
 			return empty, usage(errors.New("batch-recover takes one batch ID"))
 		}
 		return engine.RecoverBatch(ctx, a.positionals[0])
+	case "batch-prune":
+		return engine.PruneBatches(ctx, a.positionals, a.boolean("all"), dryRun)
 	case "create":
 		if len(positional) != 0 {
 			return empty, usage(errors.New("create takes one lane name; select projects with repeated --project"))
@@ -502,42 +569,43 @@ func nonnegative(value string, fallback int64) (int64, error) {
 	return parsed, nil
 }
 
-const helpText = `Workcopy - lean Git-free working lanes and review-first promotion
+const helpText = `ParaGit - lean Git-free working lanes and review-first promotion
 
 Usage:
-	workcopy mcp [--repo DIRECTORY] [--root WORKSPACE-ROOT]
+	paragit mcp [--repo DIRECTORY] [--root WORKSPACE-ROOT]
 	             [--config OWNER-CONFIG-FILE]
 	             [--max-lanes N] [--reserve-mib N] [--tool-timeout DURATION]
 	             [--allow-share-target DIRECTORY ...]
-  workcopy create NAME [--branch REF] [--profile NAME | --all]
+  paragit create NAME [--branch REF] [--profile NAME | --all]
                       [--project ID-OR-PATH ...] [--config FILE] [--dry-run]
                       [--agent TOOL ...] [--git] [--allow-temp-root] [--include-files]
-  workcopy expand NAME PROJECT-OR-PATH ... [--include-files]
-  workcopy status NAME
-  workcopy path NAME
-  workcopy storage NAME
-  workcopy sync NAME [--dry-run] [--agent TOOL ...] [--include-files]
-  workcopy batch-review LANE [LANE ...] [--branch REF] [--from-file RESOLUTIONS] [--worktree] [--dry-run] [--include-files]
-  workcopy batch-land BATCH-ID --approve [--dry-run]
-  workcopy batch-recover BATCH-ID
-  workcopy resolve NAME PATH --expect-conflict TOKEN
+  paragit expand NAME PROJECT-OR-PATH ... [--include-files]
+  paragit status NAME
+  paragit path NAME
+  paragit storage NAME
+  paragit sync NAME [--dry-run] [--agent TOOL ...] [--include-files]
+  paragit batch-review LANE [LANE ...] [--branch REF] [--from-file RESOLUTIONS] [--worktree] [--dry-run] [--include-files]
+  paragit batch-land BATCH-ID --approve [--dry-run]
+  paragit batch-recover BATCH-ID
+  paragit batch-prune [BATCH-ID ...] [--all] [--dry-run]
+  paragit resolve NAME PATH --expect-conflict TOKEN
                    (--use-local | --use-upstream | --delete | --from-file FILE)
-  workcopy merge NAME [--worktree] [--dry-run] [--include-files]
-  workcopy merge NAME --commit --approve --review RECEIPT --message MESSAGE
-  workcopy content NAME TOKEN --side base|local|upstream [--offset N] [--limit N]
-  workcopy share NAME --path PATH --target DIRECTORY --trust-shared
+  paragit merge NAME [--worktree] [--dry-run] [--include-files]
+  paragit merge NAME --commit --approve --review RECEIPT --message MESSAGE
+  paragit content NAME TOKEN --side base|local|upstream [--offset N] [--limit N]
+  paragit share NAME --path PATH --target DIRECTORY --trust-shared
                       --dependency-identity IDENTITY [--dry-run]
-  workcopy unshare NAME --path PATH [--dry-run]
-  workcopy recover NAME [--abandon-review] [--dry-run]
-  workcopy destroy NAME [--force] [--dry-run]
-  workcopy list
-  workcopy discover [--config FILE]
-  workcopy solution NAME --solution FILE.sln [--dry-run]
-  workcopy settings [--init [--project-file]] [--settings FILE]
-  workcopy agent-context [NAME] [--refresh] [--dry-run] [--agent TOOL ...]
-  workcopy doctor
-  workcopy legacy --workspace OLD-LANE
-  workcopy version
+  paragit unshare NAME --path PATH [--dry-run]
+  paragit recover NAME [--abandon-review] [--dry-run]
+  paragit destroy NAME [--force] [--dry-run]
+  paragit list
+  paragit discover [--config FILE]
+  paragit solution NAME --solution FILE.sln [--dry-run]
+  paragit settings [--init [--project-file]] [--settings FILE]
+  paragit agent-context [NAME] [--refresh] [--dry-run] [--agent TOOL ...]
+  paragit doctor
+  paragit legacy --workspace OLD-LANE
+  paragit version
 
 Global options: --repo DIRECTORY --root WORKSPACE-ROOT --name NAME
                 --workspace LANE-DIRECTORY --settings FILE --path-style STYLE
@@ -545,21 +613,25 @@ Global options: --repo DIRECTORY --root WORKSPACE-ROOT --name NAME
 
 Preferences (root, owner config, Git program, MCP limits, timeouts, agent
 context) live in one settings file; flags override environment variables,
-which override the file. Run "workcopy settings" to see every value. A
+which override the file. Run "paragit settings" to see every value. A
 repository can carry its own lane root and owner config in its Git directory
-(workcopy settings --init --project-file); they apply to that repository only.
+(paragit settings --init --project-file); they apply to that repository only.
 
 Paths may be written as C:\work\repo or /mnt/c/work/repo whichever
 platform the build runs on; answers use the form you wrote. --path-style
 auto|native|wsl|windows forces one.
 
-Inside a lane, repository/root/name are inferred. Explicit flags win.
-No command fetches, pushes, changes the main checkout, runs a package restore,
-or silently duplicates dependency trees. Git is required. Active lanes are
-not a security sandbox. Shared writable links require cooperative use.
+Inside a lane, repository and root are inferred unless explicitly supplied.
+Omit NAME to use the current lane, or supply its matching name. To target a
+different lane, run from the main checkout. For expand, use --project with a
+positional lane name or use --name to distinguish it from project operands.
+Only approved batch-land updates the target checkout. ParaGit never fetches,
+pushes or runs a package restore. Git is required. Use host permissions for
+security isolation and coordinate access to shared writable links.
 
-Default merge creates an UNSTAGED separate Git review worktree. --no-commit
-is a compatibility alias. A prepared review is not proof of integration.
+Default merge prepares a worktree-free review. Use --worktree for a separate
+unstaged review checkout. --no-commit is a compatibility alias. Approval and
+integration are separate actions.
 
 Exit codes: 0 success; 1 unresolved conflicts; 2 invalid usage;
             3 blocked/stale precondition; 4 no change; 5 operation failure.

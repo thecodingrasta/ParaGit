@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/git"
-	"workcopy/internal/model"
+	"paragit/internal/git"
+	"paragit/internal/model"
 )
 
 // LandBatch advances one checked out branch to the exact reviewed commit.
@@ -21,7 +21,11 @@ func (e *Engine) LandBatch(ctx context.Context, id string, approve, dryRun bool)
 	if !approve {
 		return report, model.Fail(2, "batch-approval-required", "Review the combined result and pass --approve with its batch ID")
 	}
-	root, registry, err := e.rootLock()
+	lock := e.rootLock
+	if dryRun {
+		lock = e.lockRegistry
+	}
+	root, registry, err := lock()
 	if err != nil {
 		return report, err
 	}
@@ -60,7 +64,7 @@ func (e *Engine) LandBatch(ctx context.Context, id string, approve, dryRun bool)
 	if err = e.verifyBatchParent(ctx, receipt); err != nil {
 		return report, err
 	}
-	opened, closeInputs, err := e.batchInputs(receipt.Lanes)
+	opened, closeInputs, err := e.batchInputs(ctx, receipt.Lanes)
 	if err != nil {
 		return report, err
 	}
@@ -78,7 +82,11 @@ func (e *Engine) LandBatch(ctx context.Context, id string, approve, dryRun bool)
 	if err != nil {
 		return report, err
 	}
-	names, err := validateTree(entries, model.Selection{All: true}, false)
+	maxLandPaths := 0
+	if receipt.Path != "" {
+		maxLandPaths = git.MaxSelectedPaths
+	}
+	names, err := e.validateTreeWithLimit(entries, model.Selection{All: true}, false, maxLandPaths)
 	if err != nil {
 		return report, err
 	}
@@ -102,7 +110,7 @@ func (e *Engine) LandBatch(ctx context.Context, id string, approve, dryRun bool)
 		if modeErr != nil {
 			return report, modeErr
 		}
-		if err = e.verifyReviewFiles(inventory, respect); err != nil {
+		if err = e.verifyReviewFiles(ctx, inventory, respect); err != nil {
 			return report, err
 		}
 	}

@@ -15,7 +15,7 @@ import (
 // still refused credentials unless the owner names that exact file as holding
 // secrets. Private keys, keystores, cloud and SSH credential stores, session
 // history, caches, media, archives and binaries are refused whatever the
-// settings say: no setting can make Workcopy copy those into a lane an agent
+// settings say: no setting can make ParaGit copy those into a lane an agent
 // can read.
 
 var deniedDirectories = map[string]bool{
@@ -69,7 +69,7 @@ var secretContent = []*regexp.Regexp{
 	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{24,}\b`),
 	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.`),
-	regexp.MustCompile(`(?i)\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?([A-Za-z0-9/+_.=-]{20,})`),
+	regexp.MustCompile(`(?i)\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*(?:[:=]|value\s*=)\s*["']?([A-Za-z0-9/+_.=<>${}%*-]{20,})`),
 }
 
 var placeholder = regexp.MustCompile(`(?i)(your|example|sample|placeholder|changeme|xxxx|\*\*\*\*|<|\$\{|\{\{|%[A-Z_]+%|\$[A-Z_]+)`)
@@ -152,7 +152,7 @@ func ContentReason(body []byte) string {
 			if match == nil {
 				continue
 			}
-			if len(match) > 1 && placeholder.MatchString(match[1]+text) {
+			if len(match) > 1 && placeholder.MatchString(match[1]) {
 				continue
 			}
 			return "looks like it contains a credential (line " + strconv.Itoa(line+1) + ")"

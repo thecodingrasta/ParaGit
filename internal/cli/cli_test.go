@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"paragit/internal/workspace"
 	"testing"
 )
+
+func testReport() workspace.Report { return workspace.Report{Command: "test"} }
 
 func TestHelpDoesNotNeedRepository(t *testing.T) {
 	var out, diagnostics bytes.Buffer
@@ -86,7 +89,22 @@ func TestStorageCommandRejectsUnknownFlagsAndReportsJSON(t *testing.T) {
 	}
 	var help bytes.Buffer
 	Run(context.Background(), []string{"--help"}, &help, io.Discard)
-	if !bytes.Contains(help.Bytes(), []byte("workcopy storage NAME")) {
+	if !bytes.Contains(help.Bytes(), []byte("paragit storage NAME")) {
 		t.Fatal("help does not list the storage command")
+	}
+}
+
+func TestParserAcceptsRepeatedAgentAndDeadlineMapsToCancelled(t *testing.T) {
+	parsed, err := parse([]string{"create", "task", "--agent", "kiro", "--agent=codex"})
+	if err != nil {
+		t.Fatalf("repeated --agent rejected: %v", err)
+	}
+	if len(parsed.values["agent"]) != 2 {
+		t.Fatalf("expected 2 agents, got %+v", parsed.values["agent"])
+	}
+	var out, diagnostics bytes.Buffer
+	code := writeResult(&out, &diagnostics, true, testReport(), context.DeadlineExceeded)
+	if code != 3 {
+		t.Fatalf("DeadlineExceeded returned exit %d, want 3: %s", code, out.String())
 	}
 }

@@ -5,15 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/settings"
-	"workcopy/internal/workspace"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/settings"
+	"paragit/internal/workspace"
 )
 
 // DefaultToolTimeout bounds a single tool call. Large repositories on slow
@@ -61,7 +62,7 @@ type Failure struct {
 type Output struct {
 	SchemaVersion int                 `json:"schemaVersion"`
 	Scope         *Scope              `json:"scope,omitempty"`
-	BatchLandArgs []string            `json:"batchLandArgs,omitempty" jsonschema:"Local Workcopy CLI arguments for this prepared batch; add --approve only after owner approval"`
+	BatchLandArgs []string            `json:"batchLandArgs,omitempty" paragitPath:"absolute" jsonschema:"Local ParaGit CLI arguments for this prepared batch; add --approve only after owner approval"`
 	ExitCode      int                 `json:"exitCode"`
 	Report        *workspace.Report   `json:"report,omitempty"`
 	Context       *Context            `json:"context,omitempty"`
@@ -69,8 +70,8 @@ type Output struct {
 	Pages         map[string]PageInfo `json:"pages,omitempty"`
 }
 type Scope struct {
-	Repo     string `json:"repo,omitempty" jsonschema:"Absolute source checkout path; defaults to startup repository when configured"`
-	Root     string `json:"root,omitempty" jsonschema:"Exact absolute lane root; use returned scope for subsequent calls"`
+	Repo     string `json:"repo,omitempty" paragitPath:"absolute" jsonschema:"Absolute source checkout path; defaults to startup repository when configured"`
+	Root     string `json:"root,omitempty" paragitPath:"absolute" jsonschema:"Exact absolute lane root; use returned scope for subsequent calls"`
 	WorkRoot string `json:"workRoot,omitempty" jsonschema:"Alias for root: exact absolute lane root"`
 }
 type Empty struct {
@@ -184,7 +185,7 @@ func New(engine *workspace.Engine, version string, opts Options) *Server {
 	if opts.ConfigPath != "" {
 		s.opts.ConfigPath, s.configData, s.configErr = readOwnerConfig(opts.ConfigPath)
 	}
-	s.protocol = mcp.NewServer(&mcp.Implementation{Name: "workcopy", Version: version}, &mcp.ServerOptions{Instructions: Instructions, Capabilities: &mcp.ServerCapabilities{}, PageSize: 100})
+	s.protocol = mcp.NewServer(&mcp.Implementation{Name: "paragit", Version: version}, &mcp.ServerOptions{Instructions: Instructions, Capabilities: &mcp.ServerCapabilities{}, PageSize: 100})
 	add(s, "doctor", "Report runtime, Git program, line-ending settings and filesystem warnings (for example a repository on a WSL Windows drive) without changing the repository or running scripts.", true, func(ctx context.Context, s *Server, in Empty) (Output, error) {
 		repository, root := "", ""
 		if s.engine != nil {
@@ -224,14 +225,14 @@ func New(engine *workspace.Engine, version string, opts Options) *Server {
 	})
 	add(s, "create", "Create a uniquely named Git-free lane from committed source. Explicit projects or profile required. Preview before apply; storage admission may block.", false, func(ctx context.Context, s *Server, in Create) (Output, error) {
 		if s.configErr != nil {
-			return s.result(workspace.Report{}, s.configErr, in.Page), nil
+			return s.result(workspace.Report{Command: "create"}, s.configErr, in.Page), nil
 		}
 		if in.Profile == "" && len(in.Projects) == 0 {
-			return s.result(workspace.Report{}, model.Fail(2, "selection-required", "Choose projects or a configured profile; discover first"), in.Page), nil
+			return s.result(workspace.Report{Command: "create"}, model.Fail(2, "selection-required", "Choose projects or a configured profile; discover first"), in.Page), nil
 		}
 		_, commit, err := s.engine.Repository.Resolve(ctx, in.Branch)
 		if err != nil {
-			return s.result(workspace.Report{}, err, in.Page), nil
+			return s.result(workspace.Report{Command: "create"}, err, in.Page), nil
 		}
 		options := workspace.CreateOptions{Branch: in.Branch, Profile: in.Profile, Projects: in.Projects, ConfigData: s.configData, ExpectedCommit: commit, Agents: in.Agents, AllowTempRoot: in.AllowTempRoot, LocalGit: in.Git}
 		r, e := s.engine.Create(ctx, in.Name, options, true)
@@ -273,8 +274,14 @@ func New(engine *workspace.Engine, version string, opts Options) *Server {
 		return s.result(r, e, in.Page), nil
 	})
 	add(s, "review", "Prepare a worktree-free human review by default (pass worktree=true only if an on-disk review worktree is wanted). Does not commit, push or integrate.", false, func(ctx context.Context, s *Server, in ReviewInput) (Output, error) {
-		if !in.DryRun && in.Worktree {
-			if e := s.admitReview(ctx, in.Name); e != nil {
+		if !in.DryRun {
+			var e error
+			if in.Worktree {
+				e = s.admitReview(ctx, in.Name)
+			} else {
+				e = s.admitLane(ctx, in.Name, false)
+			}
+			if e != nil {
 				return s.result(workspace.Report{}, e, in.Page), nil
 			}
 		}
@@ -284,7 +291,7 @@ func New(engine *workspace.Engine, version string, opts Options) *Server {
 	add(s, "batch_review", "Prepare one isolated combined review of the selected lanes against a local branch (worktree-free by default; pass worktree=true only if an on-disk review worktree is wanted). Landing requires separate explicit approval.", false, func(ctx context.Context, s *Server, in BatchInput) (Output, error) {
 		r, e := s.engine.PrepareBatchWithOptions(ctx, in.Names, in.Branch, in.Resolutions, in.Worktree, in.DryRun, func(plan workspace.Plan) error {
 			if !in.Worktree {
-				return nil
+				return s.admit(ctx, 0, 0, false)
 			}
 			return s.admit(ctx, plan.SourceBytes, plan.FileCount, false)
 		})
@@ -301,8 +308,9 @@ func New(engine *workspace.Engine, version string, opts Options) *Server {
 		}
 		in.Target = native
 		allowed := false
+		cleaned := filepath.Clean(native)
 		for _, target := range s.opts.ShareTargets {
-			if filepath.Clean(native) == target {
+			if cleaned == target || sameExistingDirectory(cleaned, target) {
 				allowed = true
 				break
 			}
@@ -318,6 +326,11 @@ func New(engine *workspace.Engine, version string, opts Options) *Server {
 		return s.result(r, e, in.Page), nil
 	})
 	add(s, "refresh_context", "Bring a lane's copied agent instruction files up to date with the main checkout. Copies edited in the lane are kept; nothing outside the copied set is touched. Preview with dryRun.", false, func(ctx context.Context, s *Server, in RefreshInput) (Output, error) {
+		if !in.DryRun {
+			if e := s.admit(ctx, 0, 0, false); e != nil {
+				return s.result(workspace.Report{}, e, in.Page), nil
+			}
+		}
 		r, e := s.engine.AgentContextFor(ctx, in.Name, true, in.DryRun, in.Agents)
 		return s.result(r, e, in.Page), nil
 	})
@@ -333,10 +346,10 @@ func New(engine *workspace.Engine, version string, opts Options) *Server {
 		r, e := s.engine.Destroy(ctx, in.Name, false, in.DryRun)
 		return s.result(r, e, in.Page), nil
 	})
-	s.protocol.AddResource(&mcp.Resource{URI: "workcopy://guide", Name: "Workcopy agent operating guide", MIMEType: "text/plain"}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: "workcopy://guide", MIMEType: "text/plain", Text: Instructions + "\n\n" + AgentContextGuide}}}, nil
+	s.protocol.AddResource(&mcp.Resource{URI: "paragit://guide", Name: "ParaGit agent operating guide", MIMEType: "text/plain"}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: "paragit://guide", MIMEType: "text/plain", Text: Instructions + "\n\n" + AgentContextGuide}}}, nil
 	})
-	for name, text := range map[string]string{"workcopy_controller": controllerPrompt, "workcopy_worker": workerPrompt} {
+	for name, text := range map[string]string{"paragit_controller": controllerPrompt, "paragit_worker": workerPrompt} {
 		s.protocol.AddPrompt(&mcp.Prompt{Name: name, Description: "Safe independent-lane operating contract"}, func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 			return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text + "\n\n" + AgentContextGuide}}}}, nil
 		})
@@ -390,7 +403,7 @@ func add[I any](s *Server, name, description string, readOnly bool, handler func
 		}
 		selected, err := s.selectScope(ctx, scope, name == "doctor")
 		if err != nil {
-			return &mcp.CallToolResult{IsError: true}, s.result(workspace.Report{}, err, page), nil
+			return &mcp.CallToolResult{IsError: true}, s.result(workspace.Report{Command: name}, err, page), nil
 		}
 		if !readOnly {
 			if !s.beginMutation(selected.engine.WorkRoot) {
@@ -417,7 +430,7 @@ func add[I any](s *Server, name, description string, readOnly bool, handler func
 		}
 		return &mcp.CallToolResult{IsError: out.ExitCode != 0 && out.ExitCode != 4}, out, nil
 	}
-	mcp.AddTool(s.protocol, &mcp.Tool{Name: "workcopy_" + name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: &closed}}, func(ctx context.Context, request *mcp.CallToolRequest, in I) (*mcp.CallToolResult, Output, error) {
+	mcp.AddTool(s.protocol, &mcp.Tool{Name: "paragit_" + name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: &closed}}, func(ctx context.Context, request *mcp.CallToolRequest, in I) (*mcp.CallToolResult, Output, error) {
 		// One recorder per call remembers whether the caller wrote paths as
 		// C:\... or /mnt/c/..., and the answer is written the same way.
 		ctx, _ = fsops.WithRecorder(ctx)
@@ -466,9 +479,19 @@ func (s *Server) result(report workspace.Report, err error, page Page) Output {
 			out.ExitCode = 3
 			out.Error.Code = "cancelled"
 			out.Error.Message = "The operation was interrupted by the tool deadline or a cancellation."
-			out.Error.Suggestion = "Partial work is recoverable: call workcopy_recover for the lane, then retry. The owner can raise the deadline with --tool-timeout."
+			out.Error.Suggestion = "If a lane operation needs recovery, call paragit_recover before retrying. The owner can raise the deadline with --tool-timeout."
+			if report.Command == "create" {
+				switch {
+				case report.Workspace == nil:
+					out.Error.Suggestion = "Creation stopped before a recoverable lane was registered. Retry when ready or ask the owner to raise --tool-timeout."
+				case report.Workspace.Phase == "creating":
+					out.Error.Suggestion = "Call paragit_recover for the registered lane before retrying. The owner can raise --tool-timeout."
+				case report.Workspace.Phase == "ready":
+					out.Error.Suggestion = "The lane is ready. Check any requested optional setup before continuing. The owner can raise --tool-timeout."
+				}
+			}
 			if report.Command == "batch-review" {
-				out.Error.Suggestion = "If a batch ID was returned, run workcopy batch-recover BATCH-ID --repo REPO --root ROOT with the exact returned scope. Otherwise retry batch review."
+				out.Error.Suggestion = "If a batch ID was returned, run paragit batch-recover BATCH-ID --repo REPO --root ROOT with the exact returned scope. Otherwise retry batch review."
 			}
 		}
 	}
@@ -487,6 +510,17 @@ func (s *Server) result(report workspace.Report, err error, page Page) Output {
 		copy.Projects = append([]model.Project{}, paginate(copy.Projects, "projects", page, out.Pages)...)
 		copy.Warnings = paginate(copy.Warnings, "catalogWarnings", page, out.Pages)
 		report.Catalog = &copy
+	}
+	if report.AgentContext != nil {
+		copy := *report.AgentContext
+		copy.Included = append([]workspace.ContextEntry{}, paginate(copy.Included, "agentContextIncluded", page, out.Pages)...)
+		copy.Added = append([]string{}, paginate(copy.Added, "agentContextAdded", page, out.Pages)...)
+		copy.Updated = append([]string{}, paginate(copy.Updated, "agentContextUpdated", page, out.Pages)...)
+		copy.Removed = append([]string{}, paginate(copy.Removed, "agentContextRemoved", page, out.Pages)...)
+		copy.KeptModified = append([]string{}, paginate(copy.KeptModified, "agentContextKeptModified", page, out.Pages)...)
+		copy.KeptMissing = append([]string{}, paginate(copy.KeptMissing, "agentContextKeptMissing", page, out.Pages)...)
+		copy.Obstructed = append([]string{}, paginate(copy.Obstructed, "agentContextObstructed", page, out.Pages)...)
+		report.AgentContext = &copy
 	}
 	if report.Review != nil {
 		copy := *report.Review
@@ -511,6 +545,12 @@ func paginate[T any](items []T, key string, page Page, pages map[string]PageInfo
 	}
 	pages[key] = PageInfo{len(items), next}
 	return items[start:end]
+}
+
+func sameExistingDirectory(a, b string) bool {
+	s1, err1 := os.Stat(a)
+	s2, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && s1.IsDir() && s2.IsDir() && os.SameFile(s1, s2)
 }
 
 func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {

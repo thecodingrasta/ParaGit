@@ -7,11 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 var (
@@ -67,8 +68,8 @@ func nodeTestPassed(output string) bool {
 // Explicit scripts are opt-in even though this fixture has no dependencies,
 // downloads or lifecycle hooks. npm executes only the tiny scripts below.
 func TestSelectedNodeWorkspaceBuildsAndTestsInsideLane(t *testing.T) {
-	if os.Getenv("WORKCOPY_NODE_LANE_ACCEPTANCE") != "1" {
-		t.Skip("set WORKCOPY_NODE_LANE_ACCEPTANCE=1 to approve the offline npm script fixture")
+	if os.Getenv("PARAGIT_NODE_LANE_ACCEPTANCE") != "1" {
+		t.Skip("set PARAGIT_NODE_LANE_ACCEPTANCE=1 to approve the offline npm script fixture")
 	}
 	node, npmCLI, err := findNodeAndNPMCLI()
 	if err != nil {
@@ -78,7 +79,7 @@ func TestSelectedNodeWorkspaceBuildsAndTestsInsideLane(t *testing.T) {
 	r.Write(".gitignore", ".lane-build/\n")
 	r.Write("package.json", `{"private":true,"packageManager":"npm@12.2.2","workspaces":["packages/*"]}`)
 	r.Write("package-lock.json", `{"name":"offline-fixture","lockfileVersion":3,"requires":true,"packages":{}}`)
-	r.Write(".workcopy.json", `{"schemaVersion":1,"projects":[{"id":"app","path":"packages/app","dependencies":["core"]},{"id":"core","path":"packages/core"},{"id":"excluded","path":"packages/excluded"}],"profiles":{"daily":{"projects":["app"],"include":["package.json","package-lock.json",".gitignore"],"dependencyClosure":"include"}}}`)
+	r.Write(".paragit.json", `{"schemaVersion":1,"projects":[{"id":"app","path":"packages/app","dependencies":["core"]},{"id":"core","path":"packages/core"},{"id":"excluded","path":"packages/excluded"}],"profiles":{"daily":{"projects":["app"],"include":["package.json","package-lock.json",".gitignore"],"dependencyClosure":"include"}}}`)
 	r.Write("packages/core/package.json", `{"name":"@fixture/core","version":"1.0.0","type":"module"}`)
 	r.Write("packages/core/value.mjs", "export const value = 1;\n")
 	r.Write("packages/app/package.json", `{"name":"@fixture/app","version":"1.0.0","type":"module","scripts":{"build":"node build.mjs","test":"node --test test.mjs"}}`)
@@ -109,9 +110,14 @@ func TestSelectedNodeWorkspaceBuildsAndTestsInsideLane(t *testing.T) {
 		cmd.Dir = filepath.Join(lane, "packages/app")
 		for _, item := range os.Environ() {
 			key := strings.ToUpper(strings.SplitN(item, "=", 2)[0])
-			if !strings.HasPrefix(key, "NPM_CONFIG_") && key != "NODE_OPTIONS" && key != "NODE_PATH" {
+			if !strings.HasPrefix(key, "NPM_CONFIG_") && key != "NODE_OPTIONS" && key != "NODE_PATH" && (key != "PATH" || runtime.GOOS != "windows") {
 				cmd.Env = append(cmd.Env, item)
 			}
+		}
+		if runtime.GOOS == "windows" {
+			// A long inherited PATH can be dropped when npm invokes cmd.exe.
+			// The fixture scripts only need the selected Node executable.
+			cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(node))
 		}
 		cmd.Env = append(cmd.Env, "NPM_CONFIG_CACHE="+filepath.Join(r.Parent, "npm-cache"), "NPM_CONFIG_USERCONFIG="+filepath.Join(r.Parent, "npm-user.conf"), "NPM_CONFIG_GLOBALCONFIG="+filepath.Join(r.Parent, "npm-global.conf"), "NPM_CONFIG_UPDATE_NOTIFIER=false", "NPM_CONFIG_AUDIT=false", "NPM_CONFIG_FUND=false", "NPM_CONFIG_LOGS_MAX=1")
 		output, runErr := cmd.CombinedOutput()

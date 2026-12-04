@@ -3,14 +3,49 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
+	"paragit/internal/testutil"
 	"strings"
 	"testing"
 	"time"
-	"workcopy/internal/testutil"
 )
+
+func TestCommandFailurePreservesIndependentErrorsDuringCancellation(t *testing.T) {
+	exit := &exec.ExitError{}
+	outputErr := errors.New("output limit exceeded")
+	startErr := errors.New("permission failure")
+	for _, tc := range []struct {
+		run, output error
+		interrupted bool
+		want        error
+	}{
+		{exit, nil, false, exit},
+		{exit, nil, true, context.DeadlineExceeded},
+		{exit, outputErr, true, outputErr},
+		{startErr, nil, true, startErr},
+	} {
+		if got := commandFailure(tc.run, tc.output, tc.interrupted, context.DeadlineExceeded); !errors.Is(got, tc.want) {
+			t.Fatalf("unexpected error classification: %T, want %T", got, tc.want)
+		}
+	}
+}
+
+func TestBatchPipeKeepsIndependentEOFIfProcessAlreadyExited(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reader := &Reader{ctx: ctx}
+	command := &exec.Cmd{Cancel: func() error { return os.ErrProcessDone }}
+	reader.interruption.observe(command)
+	if err := command.Cancel(); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatal(err)
+	}
+	if err := reader.pipeError(io.EOF); err != io.EOF {
+		t.Fatalf("independent pipe close was reported as cancellation: %v", err)
+	}
+}
 
 func TestCommandDisablesDetachedBackgroundMaintenance(t *testing.T) {
 	repository := &Repository{Executable: "git"}

@@ -13,12 +13,12 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
-	"workcopy/internal/model"
-	"workcopy/internal/project"
-	"workcopy/internal/settings"
-	"workcopy/internal/state"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/project"
+	"paragit/internal/settings"
+	"paragit/internal/state"
 )
 
 type Engine struct {
@@ -29,10 +29,33 @@ type Engine struct {
 	// tests get unless they set it.
 	Settings *settings.Resolved
 }
+
+func (e *Engine) SetSettings(resolved *settings.Resolved) {
+	e.Settings = resolved
+	e.Repository.FileLimit = e.maxFileBytes()
+}
+
+func (e *Engine) maxFileBytes() int64 {
+	if e.Settings != nil {
+		if configured := e.Settings.Int(settings.MaxFileMiB); configured > 0 {
+			return int64(configured) << 20
+		}
+	}
+	return model.MaxFileBytes()
+}
+
+func (e *Engine) openFileRoot(directory string) (*fsops.Root, error) {
+	root, err := fsops.OpenRoot(directory)
+	if err == nil {
+		root.SetMaxFileBytes(e.maxFileBytes())
+	}
+	return root, err
+}
+
 type WorkspaceView struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	Path   string `json:"path"`
+	Path   string `json:"path" paragitPath:"absolute"`
 	Branch string `json:"branch"`
 	Phase  string `json:"phase"`
 }
@@ -88,17 +111,18 @@ type Report struct {
 	Content       *Content         `json:"content,omitempty"`
 	Catalog       *project.Catalog `json:"catalog,omitempty"`
 	Config        *model.Config    `json:"config,omitempty"`
-	Settings      []settings.Entry `json:"settings,omitempty"`
+	Settings      []settings.Entry `json:"settings,omitempty" paragitPath:"skip"`
 	AgentContext  *ContextReport   `json:"agentContext,omitempty"`
 	Storage       *StorageReport   `json:"storage,omitempty"`
 }
 type registration struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	CommonGitDir  string `json:"commonGitDir"`
-	Path          string `json:"path"`
-	Phase         string `json:"phase"`
+	SchemaVersion  int    `json:"schemaVersion"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	CommonGitDir   string `json:"commonGitDir"`
+	RepositoryRoot string `json:"repositoryRoot,omitempty"`
+	Path           string `json:"path"`
+	Phase          string `json:"phase"`
 	// Branch caches the lane's source ref so list does not parse every manifest.
 	// Registrations written before this field existed fall back to the manifest.
 	Branch      string                       `json:"branch,omitempty"`
@@ -108,7 +132,7 @@ type registration struct {
 	// DeleteVolatile names entries of DeleteFiles whose content is not verified
 	// before removal: build output the owner declared disposable and leftover
 	// temporary files. Nothing about them is worth reading, and a build can leave
-	// files far larger than Workcopy would ever hold in memory.
+	// files far larger than ParaGit would ever hold in memory.
 	DeleteVolatile []string `json:"deleteVolatile,omitempty"`
 	DeleteDirs     []string `json:"deleteDirs,omitempty"`
 	Force          bool     `json:"force,omitempty"`
@@ -194,7 +218,7 @@ func New(ctx context.Context, repository, root string) (*Engine, error) {
 		return nil, err
 	}
 	if root == "" {
-		root = filepath.Join(filepath.Dir(r.Root), ".workcopy-"+filepath.Base(r.Root)+"-"+model.Hash([]byte(r.CommonDir))[:8])
+		root = filepath.Join(filepath.Dir(r.Root), ".paragit-"+filepath.Base(r.Root)+"-"+model.Hash([]byte(r.CommonDir))[:8])
 	}
 	root, err = canonical(root)
 	if err != nil {
@@ -209,6 +233,19 @@ func New(ctx context.Context, repository, root string) (*Engine, error) {
 	return &Engine{Repository: r, WorkRoot: root}, nil
 }
 func (e *Engine) rootLock() (*fsops.Root, *state.Lock, error) {
+	root, lock, err := e.lockRegistry()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = ensureCoordination(root); err != nil {
+		lock.Close()
+		root.Close()
+		return nil, nil, err
+	}
+	return root, lock, nil
+}
+
+func (e *Engine) lockRegistry() (*fsops.Root, *state.Lock, error) {
 	if err := noGitAncestor(e.WorkRoot); err != nil {
 		return nil, nil, err
 	}
@@ -219,7 +256,7 @@ func (e *Engine) rootLock() (*fsops.Root, *state.Lock, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	lock, err := state.Acquire(root, ".workcopy-registry/lock")
+	lock, err := state.Acquire(root, ".paragit-registry/lock")
 	if err != nil {
 		root.Close()
 		return nil, nil, err
@@ -234,7 +271,55 @@ type foreignLane struct{ failure *model.Failure }
 func (f foreignLane) Error() string { return f.failure.Error() }
 func (f foreignLane) Unwrap() error { return f.failure }
 
-func registrationPath(name string) string { return ".workcopy-registry/" + name + ".json" }
+func (e *Engine) selectedTree(ctx context.Context, commit string, selection model.Selection) (map[string]git.TreeEntry, error) {
+	if selection.All {
+		return e.Repository.Tree(ctx, commit)
+	}
+	return e.Repository.TreeFiltered(ctx, commit, func(name string) bool {
+		return project.Selected(selection, name)
+	})
+}
+
+// InferRepositoryFromRoot resolves the registered source repository for a lane
+// given only its workspace root and lane name (even when the lane folder itself
+// was deleted outside ParaGit). Returns "" when no matching valid registration exists.
+func InferRepositoryFromRoot(rootDir, laneName string) string {
+	if rootDir == "" || validateName(laneName) != nil {
+		return ""
+	}
+	canonicalRoot, err := canonical(rootDir)
+	if err != nil {
+		return ""
+	}
+	if manifest, locateErr := Locate(filepath.Join(canonicalRoot, laneName)); locateErr == nil && manifest.RepositoryRoot != "" {
+		return manifest.RepositoryRoot
+	}
+	root, err := fsops.OpenRoot(canonicalRoot)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	body, err := root.ReadFileLimit(registrationPath(laneName), model.MaxMetadataBytes)
+	if err != nil {
+		return ""
+	}
+	var record registration
+	if err = model.DecodeStrict(body, &record); err != nil {
+		return ""
+	}
+	if record.SchemaVersion != 1 || record.Name != laneName || !model.ValidID(record.ID) {
+		return ""
+	}
+	if record.RepositoryRoot != "" {
+		return record.RepositoryRoot
+	}
+	if record.CommonGitDir != "" && filepath.Base(record.CommonGitDir) == ".git" {
+		return filepath.Dir(record.CommonGitDir)
+	}
+	return ""
+}
+
+func registrationPath(name string) string { return ".paragit-registry/" + name + ".json" }
 func (e *Engine) readRegistration(name string) (registration, error) {
 	var record registration
 	if err := validateName(name); err != nil {
@@ -275,7 +360,7 @@ func saveRegistration(root *fsops.Root, record registration) error {
 	}
 	return root.WriteAtomic(registrationPath(record.Name), body, 0600)
 }
-func (e *Engine) openLane(name string) (*lane, error) {
+func (e *Engine) openLane(ctx context.Context, name string) (*lane, error) {
 	record, err := e.readRegistration(name)
 	if err != nil {
 		return nil, err
@@ -288,12 +373,12 @@ func (e *Engine) openLane(name string) (*lane, error) {
 	} else if gone {
 		return nil, e.missingFailure(record)
 	}
-	root, err := fsops.OpenRoot(record.Path)
+	root, err := e.openFileRoot(record.Path)
 	if err != nil {
 		return nil, err
 	}
 	store := state.New(root)
-	objects := newGitObjects(context.Background(), e.Repository)
+	objects := newGitObjects(ctx, e.Repository)
 	store.Objects = objects
 	snapshot, err := store.Load()
 	if err != nil {
@@ -324,19 +409,35 @@ func (e *Engine) openLane(name string) (*lane, error) {
 	}
 	return &lane{root: root, store: store, snapshot: snapshot, record: record, objects: objects}, nil
 }
-func (e *Engine) reloadLocked(opened *lane) (*state.Lock, error) {
+func (e *Engine) reloadLocked(ctx context.Context, opened *lane) (*state.Lock, error) {
 	lock, err := opened.store.Lock()
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := e.openLane(opened.record.Name)
+	fresh, err := e.openLane(ctx, opened.record.Name)
 	if err != nil {
 		lock.Close()
 		return nil, err
 	}
 	defer fresh.close()
+	sameDirectory, err := opened.root.SameDirectory(fresh.root)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	if !sameDirectory || opened.record.ID != fresh.record.ID {
+		lock.Close()
+		return nil, model.Fail(3, "ownership-mismatch", "The lane was replaced while acquiring its lock; reselect the intended lane")
+	}
 	opened.snapshot = fresh.snapshot
 	return lock, nil
+}
+
+func (e *Engine) lockLaneMutation(ctx context.Context, opened *lane) (*state.Lock, error) {
+	if err := e.checkMutationCoordination(); err != nil {
+		return nil, err
+	}
+	return e.reloadLocked(ctx, opened)
 }
 func newGeneration(snapshot model.Snapshot) model.Snapshot {
 	next := snapshot
@@ -370,7 +471,7 @@ func (e *Engine) configuration(ctx context.Context, tree map[string]git.TreeEntr
 		}
 		defer root.Close()
 		body, err = root.ReadFileLimit(filepath.Base(absolute), 1<<20)
-	} else if entry, ok := tree[".workcopy.json"]; ok {
+	} else if entry, ok := tree[".paragit.json"]; ok {
 		if entry.Mode == 0120000 {
 			return config, fmt.Errorf("configuration cannot be a symlink")
 		}
@@ -406,7 +507,11 @@ func (e *Engine) scan(ctx context.Context, opened *lane) (map[string]model.FileV
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]bool{}
+	return e.scanCandidates(ctx, opened, candidates)
+}
+
+func (e *Engine) scanCandidates(ctx context.Context, opened *lane, candidates []string) (map[string]model.FileVersion, error) {
+	names := make(map[string]bool, len(opened.snapshot.Baseline.Files))
 	for name := range opened.snapshot.Baseline.Files {
 		names[name] = true
 	}
@@ -417,22 +522,20 @@ func (e *Engine) scan(ctx context.Context, opened *lane) (map[string]model.FileV
 	}
 	eligible := make([]string, 0, len(names))
 	fresh := []string{}
-	copied := opened.contextSet()
+	copied := opened.contextFoldedSet()
 	for name := range names {
-		if name == ".workcopy" || strings.HasPrefix(name, ".workcopy/") || name == ".git" || strings.HasPrefix(name, ".git/") {
+		if name == ".paragit" || strings.HasPrefix(name, ".paragit/") || name == ".git" || strings.HasPrefix(name, ".git/") {
 			continue
 		}
-		if fsops.IsTempArtifact(name) {
-			// Left by an atomic write that was cut off; never source.
-			continue
-		}
-		if _, isContext := copied[name]; isContext {
+		if _, isContext := copied[foldCasePath(name)]; isContext {
 			// A private copy of agent instructions, not source.
 			continue
 		}
 		mapped := false
+		foldedName := foldCasePath(name)
 		for _, mapping := range opened.snapshot.Manifest.Mappings {
-			if name == mapping.Path || strings.HasPrefix(name, mapping.Path+"/") {
+			foldedMap := foldCasePath(mapping.Path)
+			if foldedName == foldedMap || strings.HasPrefix(foldedName, foldedMap+"/") {
 				mapped = true
 				break
 			}
@@ -440,7 +543,7 @@ func (e *Engine) scan(ctx context.Context, opened *lane) (map[string]model.FileV
 		if mapped {
 			continue
 		}
-		if err = fsops.ValidateSourcePath(name); err != nil {
+		if err := fsops.ValidateSourcePath(name); err != nil {
 			return nil, err
 		}
 		eligible = append(eligible, name)
@@ -461,8 +564,8 @@ func (e *Engine) scan(ctx context.Context, opened *lane) (map[string]model.FileV
 	}
 	// Reading and hashing is latency-bound on slow filesystems, so it overlaps.
 	versions := make([]model.FileVersion, len(eligible))
-	if err = fsops.Parallel(ctx, len(eligible), func(index int) error {
-		version, _, readErr := state.ReadVersion(opened.root, eligible[index], opened.baselineFor(eligible[index]), opened.snapshot.Manifest.RespectExecutableBits)
+	if err := fsops.Parallel(ctx, len(eligible), func(index int) error {
+		version, readErr := state.ReadVersionOnly(opened.root, eligible[index], opened.baselineFor(eligible[index]), opened.snapshot.Manifest.RespectExecutableBits)
 		versions[index] = version
 		return readErr
 	}); err != nil {
@@ -479,7 +582,7 @@ func (e *Engine) scan(ctx context.Context, opened *lane) (map[string]model.FileV
 		}
 	}
 	sort.Strings(liveNames)
-	if err = validatePortableNames(liveNames); err != nil {
+	if err := validatePortableNames(liveNames); err != nil {
 		return nil, err
 	}
 	return current, nil
@@ -513,13 +616,17 @@ func changes(base, current map[string]model.FileVersion) []Change {
 }
 func (e *Engine) Status(ctx context.Context, name string) (Report, error) {
 	report := Report{Command: "status"}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		report.Workspace = e.missingView(name, err)
 		return report, err
 	}
 	defer opened.close()
-	current, err := e.scan(ctx, opened)
+	candidates, err := e.candidates(ctx, opened)
+	if err != nil {
+		return report, err
+	}
+	current, err := e.scanCandidates(ctx, opened, candidates)
 	if err != nil {
 		return report, err
 	}
@@ -528,7 +635,7 @@ func (e *Engine) Status(ctx context.Context, name string) (Report, error) {
 	report.Changes = changes(opened.snapshot.Baseline.Files, current)
 	report.Conflicts = opened.snapshot.Conflicts
 	report.Message = "Status describes source changes, not build success or integration."
-	report.Warnings, err = e.SharedWarnings(ctx, name)
+	report.Warnings, err = e.sharedWarnings(ctx, opened, candidates)
 	if err != nil {
 		return report, err
 	}
@@ -542,7 +649,7 @@ func (e *Engine) List(ctx context.Context) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	directory := filepath.Join(e.WorkRoot, ".workcopy-registry")
+	directory := filepath.Join(e.WorkRoot, ".paragit-registry")
 	entries, err := os.ReadDir(directory)
 	if os.IsNotExist(err) {
 		return report, nil
@@ -595,7 +702,7 @@ func Locate(directory string) (model.Manifest, error) {
 		}
 		current = parent
 	}
-	return model.Manifest{}, model.Fail(3, "not-in-workspace", "No Workcopy lane was found in this directory or its ancestors")
+	return model.Manifest{}, model.Fail(3, "not-in-workspace", "No ParaGit lane was found in this directory or its ancestors")
 }
 
 func (e *Engine) candidates(ctx context.Context, opened *lane) ([]string, error) {

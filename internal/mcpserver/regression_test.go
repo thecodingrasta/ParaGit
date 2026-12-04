@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 type progressEvent struct {
@@ -63,7 +63,7 @@ func connectWithProgress(t *testing.T, opts Options) (*mcp.ClientSession, *testu
 
 func callWithToken(t *testing.T, session *mcp.ClientSession, name string, args any) Output {
 	t.Helper()
-	params := &mcp.CallToolParams{Name: "workcopy_" + name, Arguments: args}
+	params := &mcp.CallToolParams{Name: "paragit_" + name, Arguments: args}
 	params.SetProgressToken("progress-" + name)
 	result, err := session.CallTool(context.Background(), params)
 	if err != nil {
@@ -127,7 +127,7 @@ func TestDeadlineExpiryExplainsRecoveryAndTheTimeoutFlag(t *testing.T) {
 	if out.ExitCode != 3 || out.Error == nil || out.Error.Code != "cancelled" {
 		t.Fatalf("deadline expiry must map to cancelled/3: %+v", out)
 	}
-	if !strings.Contains(out.Error.Suggestion, "workcopy_recover") || !strings.Contains(out.Error.Suggestion, "--tool-timeout") {
+	if !strings.Contains(out.Error.Suggestion, "paragit_recover") || !strings.Contains(out.Error.Suggestion, "--tool-timeout") {
 		t.Fatalf("suggestion must name recovery and the flag: %q", out.Error.Suggestion)
 	}
 }
@@ -220,12 +220,12 @@ func TestCommandReadsThePersistentSettings(t *testing.T) {
 	r := testutil.NewRepository(t)
 	r.Write("a", "x")
 	r.Commit("base")
-	file := filepath.Join(r.Parent, "workcopy.env")
+	file := filepath.Join(r.Parent, "paragit.env")
 	start := func(body string, environment map[string]string, extra ...string) (int, string) {
 		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("WORKCOPY_SETTINGS", file)
+		t.Setenv("PARAGIT_SETTINGS", file)
 		for key, value := range environment {
 			t.Setenv(key, value)
 		}
@@ -234,27 +234,27 @@ func TestCommandReadsThePersistentSettings(t *testing.T) {
 		code := Command(context.Background(), args, "test", io.NopCloser(strings.NewReader("")), discardCloser{io.Discard}, &stderr)
 		return code, stderr.String()
 	}
-	if code, msg := start("WORKCOPY_TOOL_TIMEOUT=45m\nWORKCOPY_MAX_LANES=5\n", nil); code != 0 {
+	if code, msg := start("PARAGIT_TOOL_TIMEOUT=45m\nPARAGIT_MAX_LANES=5\n", nil); code != 0 {
 		t.Fatalf("a valid persistent timeout must start the server: %d %s", code, msg)
 	}
-	if code, msg := start("WORKCOPY_TOOL_TIMEOUT=5s\n", nil); code != 2 || !strings.Contains(msg, "WORKCOPY_TOOL_TIMEOUT") {
+	if code, msg := start("PARAGIT_TOOL_TIMEOUT=5s\n", nil); code != 2 || !strings.Contains(msg, "PARAGIT_TOOL_TIMEOUT") {
 		t.Fatalf("an out-of-range persistent value is reported by name: %d %s", code, msg)
 	}
-	if code, msg := start("WORKCOPY_TOOL_TIMEOUT=5s\n", map[string]string{"WORKCOPY_TOOL_TIMEOUT": "30m"}); code != 0 {
+	if code, msg := start("PARAGIT_TOOL_TIMEOUT=5s\n", map[string]string{"PARAGIT_TOOL_TIMEOUT": "30m"}); code != 0 {
 		t.Fatalf("the environment beats the file: %d %s", code, msg)
 	}
-	if code, msg := start("WORKCOPY_TOOL_TIMEOUT=5s\n", nil, "--tool-timeout", "30m"); code != 0 {
+	if code, msg := start("PARAGIT_TOOL_TIMEOUT=5s\n", nil, "--tool-timeout", "30m"); code != 0 {
 		t.Fatalf("a flag beats the file: %d %s", code, msg)
 	}
-	if code, _ := start("WORKCOPY_NOT_A_SETTING=1\n", nil); code != 2 {
+	if code, _ := start("PARAGIT_NOT_A_SETTING=1\n", nil); code != 2 {
 		t.Fatal("a typo in the settings file must stop the server, not be ignored")
 	}
-	if code, _ := start("WORKCOPY_ALLOW_SHARE_TARGET="+r.Parent+";"+r.Path+"\n", nil); code != 0 {
+	if code, _ := start("PARAGIT_ALLOW_SHARE_TARGET="+r.Parent+";"+r.Path+"\n", nil); code != 0 {
 		t.Fatal("share targets can be listed in the file")
 	}
 }
 
-// workcopy_storage is a read-only report: it returns the ledger for a real lane,
+// paragit_storage is a read-only report: it returns the ledger for a real lane,
 // reports a missing lane as an ordinary failure, and changes nothing.
 func TestStorageToolReportsALaneAndIsReadOnly(t *testing.T) {
 	session, _, _ := connect(t, Options{})
@@ -295,5 +295,33 @@ func TestStorageToolReportsALaneAndIsReadOnly(t *testing.T) {
 	}
 	if missing := call(t, session, "storage", Lane{Name: "nope"}); missing.ExitCode == 0 || missing.Error == nil {
 		t.Fatalf("a missing lane must fail: %+v", missing)
+	}
+}
+
+func TestBoundedInputAcceptsLargeBatchFramesAndPaginatesAgentContext(t *testing.T) {
+	// 2 MiB JSON frame must succeed within the 16 MiB cap (previously killed at 1 MiB).
+	payload := strings.Repeat("a", 2<<20) + "\n"
+	reader := &boundedInput{ReadCloser: io.NopCloser(strings.NewReader(payload))}
+	if _, err := io.ReadAll(reader); err != nil {
+		t.Fatalf("boundedInput rejected 2 MiB frame: %v", err)
+	}
+	over := strings.Repeat("a", (16<<20)+64) + "\n"
+	readerOver := &boundedInput{ReadCloser: io.NopCloser(strings.NewReader(over))}
+	if _, err := io.ReadAll(readerOver); err == nil {
+		t.Fatal("boundedInput accepted >16 MiB frame")
+	}
+
+	// Server.result must paginate AgentContext slices.
+	srv := &Server{}
+	included := make([]workspace.ContextEntry, 150)
+	for i := range included {
+		included[i] = workspace.ContextEntry{Path: "file.md"}
+	}
+	out := srv.result(workspace.Report{
+		Command:      "agent-context",
+		AgentContext: &workspace.ContextReport{Included: included},
+	}, nil, Page{Limit: 10})
+	if len(out.Report.AgentContext.Included) != 10 || out.Pages["agentContextIncluded"].Total != 150 || out.Pages["agentContextIncluded"].NextOffset != 10 {
+		t.Fatalf("AgentContext pagination failed: len=%d pages=%+v", len(out.Report.AgentContext.Included), out.Pages)
 	}
 }

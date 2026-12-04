@@ -32,6 +32,10 @@ func (r *Root) OpenRegular(name string, info os.FileInfo) (*os.File, error) {
 		file.Close()
 		return nil, fmt.Errorf("file changed while opening: %s", name)
 	}
+	if actual.Size() != info.Size() {
+		file.Close()
+		return nil, fmt.Errorf("file changed size while opening: %s", name)
+	}
 	return file, nil
 }
 
@@ -45,7 +49,10 @@ func (r *Root) HashRegular(name string, info os.FileInfo) (string, int64, error)
 	}
 	defer file.Close()
 	hasher := sha256.New()
-	written, err := io.CopyBuffer(hasher, file, make([]byte, copyBuffer))
+	// Read one extra byte to detect growth while keeping the amount of work
+	// bounded by the examined size.
+	limit := info.Size() + 1
+	written, err := io.CopyBuffer(hasher, io.LimitReader(file, limit), make([]byte, min(limit, copyBuffer)))
 	if err != nil {
 		return "", 0, err
 	}
@@ -60,17 +67,20 @@ func (r *Root) HashRegular(name string, info os.FileInfo) (string, int64, error)
 // final name until the content is complete, flushed and verified against
 // wantSHA256 and wantSize, and a failure leaves no temporary file behind.
 func (r *Root) WriteAtomicFrom(name string, mode os.FileMode, wantSize int64, wantSHA256 string, produce func(io.Writer) error) error {
+	return r.WriteAtomicFromWithTemp(name, mode, wantSize, wantSHA256, "", produce)
+}
+
+func (r *Root) WriteAtomicFromWithTemp(name string, mode os.FileMode, wantSize int64, wantSHA256, staging string, produce func(io.Writer) error) error {
 	if err := r.guard(name, true); err != nil {
 		return err
 	}
 	if err := r.MkdirAll(path.Dir(name), 0700); err != nil {
 		return err
 	}
-	id, err := newTempID()
+	temporary, err := r.atomicTemp(name, staging)
 	if err != nil {
 		return err
 	}
-	temporary := path.Join(path.Dir(name), TempPrefix+id)
 	file, err := r.backend.create(temporary, mode)
 	if err != nil {
 		return err

@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 func TestMain(m *testing.M) {

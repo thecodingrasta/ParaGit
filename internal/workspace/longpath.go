@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"unicode/utf16"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 // maxPathWithoutLongPaths is the longest full path, in characters, that Git for
@@ -16,20 +17,32 @@ const maxPathWithoutLongPaths = 259
 // longestPath returns the longest file name among names and the length of its
 // full path under directory, counting the separator as one character.
 func longestPath(directory string, names []string) (string, int) {
-	longest, length := "", len(directory)
+	base := utf16Units(directory)
+	longest, length := "", base
 	for _, name := range names {
-		if candidate := len(directory) + 1 + len(name); candidate > length {
+		if candidate := base + 1 + utf16Units(name); candidate > length {
 			longest, length = name, candidate
 		}
 	}
 	return longest, length
 }
 
+func utf16Units(value string) int {
+	units := 0
+	for _, char := range value {
+		units++
+		if utf16.RuneLen(char) == 2 {
+			units++
+		}
+	}
+	return units
+}
+
 // longPathAdvice is the warning for a directory whose files Git for Windows,
 // run by the user, would refuse; it is "" when nothing is wrong. It never fires
 // off Windows, where the limit does not exist, nor once the user's Git is set
 // for long paths. The fix is a setting on the repository, so that is what the
-// command changes; Workcopy never edits it for the user.
+// command changes; ParaGit never edits it for the user.
 func longPathAdvice(goos, directory, repository string, names []string, longPathsEnabled bool) string {
 	if goos != "windows" || longPathsEnabled {
 		return ""
@@ -38,11 +51,11 @@ func longPathAdvice(goos, directory, repository string, names []string, longPath
 	if length <= maxPathWithoutLongPaths {
 		return ""
 	}
-	return fmt.Sprintf("Git for Windows cannot read paths of 260 characters or more unless core.longpaths is on. %s would be %d characters long, so running git status in %s reports files you did not touch as modified (\"Filename too long\"). Run: git -C %s config core.longpaths true. Workcopy's own Git commands already allow long paths.", name, length, directory, shellQuote(repository))
+	return fmt.Sprintf("Git for Windows cannot read paths of 260 characters or more unless core.longpaths is on. %s would be %d characters long, so running git status in %s reports files you did not touch as modified (\"Filename too long\"). Run: git -C %s config core.longpaths true. ParaGit's own Git commands already allow long paths.", name, length, directory, shellQuote(repository))
 }
 
 // userLongPaths reports whether the repository's own Git configuration has
-// core.longpaths on. Workcopy forces it on for its own commands, so this asks
+// core.longpaths on. ParaGit forces it on for its own commands, so this asks
 // Git directly, with the same lookup the user's Git would make.
 func (e *Engine) userLongPaths(ctx context.Context) bool {
 	if runtime.GOOS != "windows" {
@@ -55,7 +68,7 @@ func (e *Engine) userLongPaths(ctx context.Context) bool {
 // typicalReviewDirectory stands in for a review's directory when estimating
 // before any review exists: the reviews folder, a 24-character lane name and the
 // short ID suffix.
-const typicalReviewDirectory = `\.workcopy-reviews\` + "123456789012345678901234-12345678"
+const typicalReviewDirectory = `\.paragit-reviews\` + "123456789012345678901234-12345678"
 
 // doctorLongPathWarning estimates, before the first review, whether a tracked
 // path will be too long for the user's Git for Windows once it sits in a review
@@ -86,15 +99,22 @@ func (e *Engine) doctorLongPathWarning(ctx context.Context) string {
 // reviewLongPathWarning inspects a prepared review for paths the user's Git for
 // Windows would refuse, and returns the one-line fix, or "".
 func (e *Engine) reviewLongPathWarning(ctx context.Context, receipt model.Review) string {
-	if runtime.GOOS != "windows" {
+	if receipt.Path == "" || runtime.GOOS != "windows" {
 		return ""
 	}
 	names := make([]string, 0, len(receipt.Files))
 	for name := range receipt.Files {
 		names = append(names, name)
 	}
-	if _, length := longestPath(receipt.Path, names); length <= maxPathWithoutLongPaths {
+	return e.reviewPathWarning(ctx, receipt.Path, names)
+}
+
+func (e *Engine) reviewPathWarning(ctx context.Context, directory string, names []string) string {
+	if runtime.GOOS != "windows" || directory == "" {
 		return ""
 	}
-	return longPathAdvice(runtime.GOOS, receipt.Path, e.Repository.Root, names, e.userLongPaths(ctx))
+	if _, length := longestPath(directory, names); length <= maxPathWithoutLongPaths {
+		return ""
+	}
+	return longPathAdvice(runtime.GOOS, directory, e.Repository.Root, names, e.userLongPaths(ctx))
 }

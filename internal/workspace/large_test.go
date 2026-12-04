@@ -7,12 +7,13 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
 )
 
 // These tests lower the streaming threshold so a few hundred KiB take exactly
@@ -90,7 +91,7 @@ func TestLargeFilesRoundTripThroughEveryOperation(t *testing.T) {
 			t.Errorf("%s differs from the committed blob", name)
 		}
 	}
-	// A small text file follows eol=crlf; a large one is binary to Workcopy and
+	// A small text file follows eol=crlf; a large one is binary to ParaGit and
 	// is written exactly as Git stores it (here Git normalised it to LF).
 	if !bytes.Equal(laneFile(t, lane, "src/small.txt"), []byte("small\r\n")) {
 		t.Errorf("a small text file must be converted to CRLF under eol=crlf")
@@ -238,7 +239,7 @@ func TestFilesOverTheHardLimitAreRefusedByNameWithTheSetting(t *testing.T) {
 	ctx := context.Background()
 	e, _ := New(ctx, r.Path, filepath.Join(r.Parent, "lanes"))
 	_, err := e.Create(ctx, "task", CreateOptions{AllowTempRoot: true, All: true}, false)
-	if failureCode(t, err) != "unsupported-source-entry" || !strings.Contains(err.Error(), "WORKCOPY_MAX_FILE_MIB") || !strings.Contains(err.Error(), "data/huge.bin") {
+	if failureCode(t, err) != "unsupported-source-entry" || !strings.Contains(err.Error(), "PARAGIT_MAX_FILE_MIB") || !strings.Contains(err.Error(), "data/huge.bin") {
 		t.Fatalf("the refusal must name the file and the setting: %v", err)
 	}
 	if listed, listErr := e.List(ctx); listErr != nil || len(listed.Workspaces) != 0 {
@@ -295,7 +296,7 @@ func TestDestroyDiscardsBuildOutputLargerThanTheInMemoryLimit(t *testing.T) {
 	if _, statErr := os.Lstat(lane); !os.IsNotExist(statErr) {
 		t.Fatalf("the lane must be gone: %v", statErr)
 	}
-	if leftovers, _ := filepath.Glob(filepath.Join(e.WorkRoot, ".workcopy-trash-*")); len(leftovers) != 0 {
+	if leftovers, _ := filepath.Glob(filepath.Join(e.WorkRoot, ".paragit-trash-*")); len(leftovers) != 0 {
 		t.Fatalf("quarantine must be cleaned: %v", leftovers)
 	}
 }
@@ -327,5 +328,68 @@ func TestAnUnignoredLargeFileDoesNotBreakStatusOrReview(t *testing.T) {
 	}
 	if !bytes.Equal(mustRead(t, filepath.Join(review.Review.Path, "dump.zip")), dump) {
 		t.Fatal("the review must hold the large file")
+	}
+}
+
+func TestLargeFilesStreamWithoutLaneObjectCopiesAndSupportWorktreeFreeAndBatch(t *testing.T) {
+	defer model.SetInlineFileBytes(smallThreshold)()
+	const streamBytes = 6 << 20 // 6 MiB total > 1 MiB threshold check
+	r := testutil.NewRepository(t)
+	r.Write("small.txt", "base\n")
+	big := pseudo(streamBytes, 42)
+	r.Write("assets/large.bin", string(big))
+	r.Commit("large binary baseline")
+
+	ctx := context.Background()
+	e, err := New(ctx, r.Path, filepath.Join(r.Parent, "lanes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	created, err := e.Create(ctx, "lane1", CreateOptions{AllowTempRoot: true, All: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if after.Alloc > before.Alloc && after.Alloc-before.Alloc > 4<<20 {
+		t.Fatalf("live heap grew unexpectedly during 6 MiB streamed create: before=%d after=%d delta=%d", before.Alloc, after.Alloc, after.Alloc-before.Alloc)
+	}
+	// Verify no staged copies in .paragit/objects inside the lane.
+	objDir := filepath.Join(created.Workspace.Path, ".paragit", "objects")
+	if entries, readErr := os.ReadDir(objDir); readErr == nil && len(entries) != 0 {
+		t.Fatalf("lane .paragit/objects must remain empty after streaming create, got %v", entries)
+	}
+
+	edited := append(append([]byte{}, big...), []byte("-UPDATED")...)
+	if err = os.WriteFile(filepath.Join(created.Workspace.Path, "assets", "large.bin"), edited, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Worktree-free review and commit.
+	review, err := e.Merge(ctx, "lane1", MergeOptions{}, false)
+	if err != nil {
+		t.Fatalf("worktree-free merge failed: %v", err)
+	}
+	if review.Review.Worktree || review.Review.Path != "" {
+		t.Fatalf("expected worktree-free review, got %+v", review.Review)
+	}
+	// Batch review including a large modified file.
+	batch, err := e.PrepareBatch(ctx, []string{"lane1"}, "main", false)
+	if err != nil {
+		t.Fatalf("batch review with large file failed: %v", err)
+	}
+	out := r.Git("cat-file", "-s", batch.Batch.Commit+":assets/large.bin")
+	if out != strconv.Itoa(len(edited)) {
+		t.Fatalf("batch commit large.bin size=%s want %d", out, len(edited))
+	}
+	committed, err := e.Merge(ctx, "lane1", MergeOptions{Commit: true, Approve: true, ReviewID: review.Review.ID, Message: "worktree-free large"}, false)
+	if err != nil {
+		t.Fatalf("worktree-free commit with large file failed: %v", err)
+	}
+	out = r.Git("cat-file", "-s", committed.Review.Commit+":assets/large.bin")
+	if out != strconv.Itoa(len(edited)) {
+		t.Fatalf("committed large.bin size=%s want %d", out, len(edited))
 	}
 }

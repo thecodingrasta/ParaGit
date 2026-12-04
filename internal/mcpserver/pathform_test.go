@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/settings"
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/fsops"
+	"paragit/internal/settings"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 func pathStyleSettings(t *testing.T, style string) *settings.Resolved {
@@ -43,7 +43,8 @@ func TestWSLSpellingIsAcceptedAndAnsweredInKind(t *testing.T) {
 	second.Write("A/a.txt", "second\n")
 	second.Commit("second repository")
 	wslRepo := fsops.Render(second.Path, fsops.FormWSL)
-	wslRoot := fsops.Render(filepath.Join(second.Parent, "wsl-lanes"), fsops.FormWSL)
+	nativeRoot := filepath.Join(second.Parent, "wsl lanes")
+	wslRoot := fsops.Render(nativeRoot, fsops.FormWSL)
 	if !strings.HasPrefix(wslRepo, "/mnt/") {
 		t.Fatalf("test needs a drive-letter path, got %q", second.Path)
 	}
@@ -58,7 +59,7 @@ func TestWSLSpellingIsAcceptedAndAnsweredInKind(t *testing.T) {
 	if created.Scope == nil || created.Scope.Repo != wslRepo || created.Scope.Root != wslRoot {
 		t.Fatalf("the returned scope must be reusable as passed: %+v", created.Scope)
 	}
-	body, err := os.ReadFile(filepath.Join(second.Parent, "wsl-lanes", "worker", "A", "a.txt"))
+	body, err := os.ReadFile(filepath.Join(nativeRoot, "worker", "A", "a.txt"))
 	if err != nil || string(body) != "second\n" {
 		t.Fatalf("the lane must exist at the native path: %v", err)
 	}
@@ -77,8 +78,8 @@ func TestWSLSpellingIsAcceptedAndAnsweredInKind(t *testing.T) {
 
 	// A native caller on the same server is answered natively, even after the
 	// WSL caller: the form belongs to the call, not to the server.
-	native := call(t, session, "list", map[string]any{"repo": second.Path, "root": filepath.Join(second.Parent, "wsl-lanes")})
-	if native.ExitCode != 0 || len(native.Report.Workspaces) != 1 || native.Report.Workspaces[0].Path != filepath.Join(second.Parent, "wsl-lanes", "worker") {
+	native := call(t, session, "list", map[string]any{"repo": second.Path, "root": nativeRoot})
+	if native.ExitCode != 0 || len(native.Report.Workspaces) != 1 || native.Report.Workspaces[0].Path != filepath.Join(nativeRoot, "worker") {
 		t.Fatalf("a native caller must get native paths: %+v", native.Report.Workspaces)
 	}
 	if def := call(t, session, "bootstrap", Empty{}); def.ExitCode != 0 || def.Context.Repository != first.Path {

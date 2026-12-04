@@ -21,7 +21,7 @@ func Describe(path string) (Volume, error) {
 	if err != nil {
 		return Volume{}, err
 	}
-	name, err := windows.UTF16PtrFromString(existing)
+	name, err := windows.UTF16PtrFromString(extendedPath(existing))
 	if err != nil {
 		return Volume{}, err
 	}

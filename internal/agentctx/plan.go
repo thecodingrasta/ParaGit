@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"workcopy/internal/agents"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/project"
+	"paragit/internal/agents"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/project"
 )
 
 // Options controls one plan. The zero value copies nothing.
@@ -310,7 +310,7 @@ var ignoredTopLevel = map[string]bool{
 	".cache": true, ".husky": true, ".devcontainer": true, ".circleci": true, ".gitlab": true, ".docker": true, ".terraform": true,
 	".next": true, ".nuxt": true, ".venv": true, ".yarn": true, ".pnpm-store": true, ".config": true, ".local": true, ".npm": true,
 	".nvm": true, ".cargo": true, ".rustup": true, ".dotnet": true, ".aws": true, ".azure": true, ".ssh": true, ".gnupg": true,
-	".workcopy": true, ".svn": true, ".hg": true, ".tox": true, ".pytest_cache": true, ".mypy_cache": true, ".ruff_cache": true,
+	".paragit": true, ".svn": true, ".hg": true, ".tox": true, ".pytest_cache": true, ".mypy_cache": true, ".ruff_cache": true,
 }
 
 var instructionHints = []string{"rules", "prompts", "instructions", "steering", "skills", "agents", "commands", "memory", "guidelines", "workflows", "hooks", "specs", "microagents", "modes"}

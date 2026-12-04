@@ -5,7 +5,7 @@ import (
 	"io"
 )
 
-const maxRequestBytes = 1 << 20
+const maxRequestBytes = 16 << 20
 
 // boundedInput limits each newline-framed request before the SDK decodes it.
 // The SDK still owns JSON-RPC and MCP protocol semantics.
@@ -22,7 +22,7 @@ func (r *boundedInput) Read(body []byte) (int, error) {
 		} else {
 			r.frameBytes++
 			if r.frameBytes > maxRequestBytes {
-				return i, fmt.Errorf("MCP request exceeds 1 MiB frame limit")
+				return i, fmt.Errorf("MCP request exceeds 16 MiB frame limit")
 			}
 		}
 	}

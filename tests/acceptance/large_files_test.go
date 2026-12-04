@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // The report from daily use (WC-017) was a lane that could not be destroyed
@@ -52,7 +52,8 @@ func TestBuildOutputLargerThan64MiBNeverBlocksDestroy(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(r.Parent, "lanes")
-	lane := laneReport(t, r.Path, nil, 0, "create", "build", "--all", "--root", root, "--config", owner).Workspace.Path
+	maxFile := []string{"PARAGIT_MAX_FILE_MIB=64"}
+	lane := laneReport(t, r.Path, maxFile, 0, "create", "build", "--all", "--root", root, "--config", owner).Workspace.Path
 
 	// The report: nine copies of an 82,100,244-byte XML file under bin/.
 	for i := 0; i < 9; i++ {
@@ -69,11 +70,27 @@ func TestBuildOutputLargerThan64MiBNeverBlocksDestroy(t *testing.T) {
 	if status := laneReport(t, lane, nil, 0, "status"); len(status.Changes) != 0 {
 		t.Fatalf("ignored build output is not source: %v", head(changedPaths(status)))
 	}
-	preview := laneReport(t, r.Path, nil, 0, "destroy", "build", "--root", root, "--dry-run")
+	preview := laneReport(t, r.Path, maxFile, 0, "destroy", "build", "--root", root, "--dry-run")
 	if effects := strings.Join(preview.Plan.Effects, "\n"); !strings.Contains(effects, "Discard 11 local-only files") {
 		t.Fatalf("the plan must list the discarded build output: %s", effects)
 	}
-	laneReport(t, r.Path, nil, 0, "destroy", "build", "--root", root)
+	protected := filepath.Join(lane, "valuable.bin")
+	f, err := os.Create(protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncateErr := f.Truncate(64<<20 + 1)
+	if err = f.Close(); err != nil || truncateErr != nil {
+		t.Fatalf("large protected fixture: truncate=%v close=%v", truncateErr, err)
+	}
+	out, stderr, code := run(t, r.Path, maxFile, "destroy", "build", "--root", root, "--dry-run", "--json")
+	if code != 3 || !strings.Contains(out, "unexported-local-file") {
+		t.Fatalf("large non-discardable file was not protected: %d %s %s", code, out, stderr)
+	}
+	if err = os.Remove(protected); err != nil {
+		t.Fatal(err)
+	}
+	laneReport(t, r.Path, maxFile, 0, "destroy", "build", "--root", root)
 	if _, err := os.Lstat(lane); !os.IsNotExist(err) {
 		t.Fatalf("the lane must be gone: %v", err)
 	}
@@ -145,20 +162,20 @@ func TestOverTheHardLimitCanBeRaisedInTheSettingsFile(t *testing.T) {
 	writeFilled(t, filepath.Join(r.Path, "huge.bin"), 70<<20, 5)
 	r.Commit("one 70 MiB file")
 	root := filepath.Join(r.Parent, "lanes")
-	settingsFile := filepath.Join(r.Parent, "workcopy.env")
-	if err := os.WriteFile(settingsFile, []byte("WORKCOPY_MAX_FILE_MIB=64\n"), 0600); err != nil {
+	settingsFile := filepath.Join(r.Parent, "paragit.env")
+	if err := os.WriteFile(settingsFile, []byte("PARAGIT_MAX_FILE_MIB=64\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	stdout, _, code := run(t, r.Path, nil, "create", "t", "--all", "--root", root, "--settings", settingsFile, "--json")
 	errorCodeValue, message := errorOf(t, stdout)
-	if code != 3 || errorCodeValue != "unsupported-source-entry" || !strings.Contains(message, "WORKCOPY_MAX_FILE_MIB") || !strings.Contains(message, "huge.bin") {
+	if code != 3 || errorCodeValue != "unsupported-source-entry" || !strings.Contains(message, "PARAGIT_MAX_FILE_MIB") || !strings.Contains(message, "huge.bin") {
 		t.Fatalf("a limit set in the settings file must apply and be named in the refusal: %d %s", code, stdout)
 	}
 	assertNothingCreated(t, r.Path, root)
-	if err := os.WriteFile(settingsFile, []byte("WORKCOPY_MAX_FILE_MIB=128\n"), 0600); err != nil {
+	if err := os.WriteFile(settingsFile, []byte("PARAGIT_MAX_FILE_MIB=128\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	lane := laneReport(t, r.Path, []string{"WORKCOPY_SETTINGS=" + settingsFile}, 0, "create", "t", "--all", "--root", root).Workspace.Path
+	lane := laneReport(t, r.Path, []string{"PARAGIT_SETTINGS=" + settingsFile}, 0, "create", "t", "--all", "--root", root).Workspace.Path
 	assertSameBytes(t, filepath.Join(r.Path, "huge.bin"), filepath.Join(lane, "huge.bin"))
 	laneReport(t, lane, nil, 0, "destroy")
 }

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -9,17 +10,26 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
+
+func verifyDiscardKind(name string, mode os.FileMode, kind model.FileKind) error {
+	if kind == model.Regular && mode.IsRegular() || kind == model.Symlink && mode&os.ModeSymlink != 0 {
+		return nil
+	}
+	return model.Fail(3, "quarantine-changed", "File type changed; preserved in quarantine: "+name)
+}
 
 func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (Report, error) {
 	report := Report{Command: "destroy"}
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	if record, readErr := e.readRegistration(name); readErr == nil && record.Phase == "ready" {
+	record, readErr := e.readRegistration(name)
+	if readErr == nil && record.Phase == "ready" {
 		if gone, goneErr := e.laneDirectoryGone(record); goneErr != nil {
 			return report, goneErr
 		} else if gone {
@@ -27,9 +37,17 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 		}
 	} else if readErr == nil && record.Phase == "creating" {
 		return e.destroyUnfinished(ctx, record, force, dryRun)
+	} else if readErr == nil && record.Phase == "deleting" && force {
+		return e.destroyForceDeleting(ctx, record, dryRun)
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
+		if force && readErr == nil && record.Phase == "ready" {
+			var failure *model.Failure
+			if errors.As(err, &failure) && (failure.Code == "recovery-required" || failure.Code == "workspace-not-ready") {
+				return e.destroyForceBroken(ctx, record, dryRun)
+			}
+		}
 		return report, err
 	}
 	defer opened.close()
@@ -42,7 +60,7 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 		}
 		defer registry.Close()
 		defer registryLock.Close()
-		laneLock, err = e.reloadLocked(opened)
+		laneLock, err = e.reloadLocked(ctx, opened)
 		if err != nil {
 			return report, err
 		}
@@ -51,14 +69,19 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 	if !force && len(opened.snapshot.Conflicts) > 0 {
 		return report, model.Fail(3, "unresolved-work", "Resolve or explicitly discard conflicts before deletion")
 	}
-	record := opened.record
+	if !force && opened.snapshot.Manifest.LocalGit {
+		if err = e.verifyCleanLocalGit(ctx, opened); err != nil {
+			return report, err
+		}
+	}
+	record = opened.record
 	record.Phase = "deleting"
 	record.Force = force
-	record.Quarantine = filepath.Join(e.WorkRoot, ".workcopy-trash-"+record.ID)
+	record.Quarantine = filepath.Join(e.WorkRoot, ".paragit-trash-"+record.ID)
 	record.DeleteFiles = map[string]model.FileVersion{}
 	record.DeleteDirs = []string{}
 	discarded := []string{}
-	copied := opened.contextSet()
+	copied := opened.contextFoldedSet()
 	contextEdited := 0
 	err = opened.root.Walk(func(relative string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -74,7 +97,7 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 			record.DeleteDirs = append(record.DeleteDirs, relative)
 			return nil
 		}
-		metadata := strings.HasPrefix(relative, ".workcopy/") || (opened.snapshot.Manifest.LocalGit && strings.HasPrefix(relative, ".git/"))
+		metadata := strings.HasPrefix(relative, ".paragit/") || (opened.snapshot.Manifest.LocalGit && strings.HasPrefix(relative, ".git/"))
 		mapping := false
 		for _, m := range opened.snapshot.Manifest.Mappings {
 			if relative == m.Path {
@@ -89,8 +112,17 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 			record.DeleteFiles[relative] = model.FileVersion{Kind: kind}
 			return nil
 		}
+		if metadata {
+			kind := model.Regular
+			if entry.Type()&os.ModeSymlink != 0 {
+				kind = model.Symlink
+			}
+			record.DeleteFiles[relative] = model.FileVersion{Kind: kind}
+			record.DeleteVolatile = append(record.DeleteVolatile, relative)
+			return nil
+		}
 		before, known := opened.snapshot.Baseline.Files[relative]
-		if recorded, isContext := copied[relative]; isContext && !metadata && !mapping && !known {
+		if recorded, isContext := copied[foldCasePath(relative)]; isContext && !metadata && !mapping && !known {
 			// A private copy of agent instructions from the main checkout.
 			version, _, readErr := state.ReadVersion(opened.root, relative, model.FileVersion{}, false)
 			if readErr != nil {
@@ -102,9 +134,8 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 			record.DeleteFiles[relative] = version
 			return nil
 		}
-		if !metadata && !mapping && !known && (opened.discardable(relative) || fsops.IsTempArtifact(relative)) {
-			// Build output the owner declared disposable, or an atomic-write
-			// leftover. It is going to be deleted, so its content is not read: that
+		if !metadata && !mapping && !known && opened.discardable(relative) {
+			// Build output the owner declared disposable. Its content is not read: that
 			// is what made a 80 MB build artifact stop destroy. Only its kind is
 			// recorded, enough to refuse a surprise (a directory appearing where a
 			// file was) while the lane sits in quarantine.
@@ -114,9 +145,7 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 			}
 			record.DeleteFiles[relative] = model.FileVersion{Kind: kind}
 			record.DeleteVolatile = append(record.DeleteVolatile, relative)
-			if !fsops.IsTempArtifact(relative) {
-				discarded = append(discarded, relative)
-			}
+			discarded = append(discarded, relative)
 			return nil
 		}
 		if !metadata && !mapping && !known {
@@ -192,7 +221,7 @@ func (e *Engine) Destroy(ctx context.Context, name string, force, dryRun bool) (
 // retries the creation, which cannot help when the cause is permanent (a name the
 // volume cannot hold, a path it refuses), and every other command refuses a lane
 // that is not ready, so without this the registration, its pinned ref and the
-// partial directory could only be removed by editing Workcopy's registry by hand.
+// partial directory could only be removed by editing ParaGit's registry by hand.
 //
 // Nothing in such a lane was ever handed to an agent or a person: creation did
 // not return success. Even so, deleting a directory is destructive, so it needs
@@ -229,14 +258,14 @@ func (e *Engine) destroyUnfinished(ctx context.Context, record registration, for
 	record.Phase = "deleting"
 	record.Force = true
 	record.Seed = nil
-	record.Quarantine = filepath.Join(e.WorkRoot, ".workcopy-trash-"+record.ID)
+	record.Quarantine = filepath.Join(e.WorkRoot, ".paragit-trash-"+record.ID)
 	record.DeleteFiles = map[string]model.FileVersion{}
 	record.DeleteDirs = []string{}
 	if info, statErr := os.Lstat(record.Path); statErr == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return report, model.Fail(3, "ownership-mismatch", "The lane path is not a directory Workcopy created; nothing was deleted")
+			return report, model.Fail(3, "ownership-mismatch", "The lane path is not a directory ParaGit created; nothing was deleted")
 		}
-		root, openErr := fsops.OpenRoot(record.Path)
+		root, openErr := e.openFileRoot(record.Path)
 		if openErr != nil {
 			return report, openErr
 		}
@@ -278,8 +307,159 @@ func (e *Engine) destroyUnfinished(ctx context.Context, record registration, for
 	return report, nil
 }
 
+func collectEntriesForForceDelete(root *fsops.Root) (map[string]model.FileVersion, []string, error) {
+	files := map[string]model.FileVersion{}
+	dirs := []string{}
+	err := root.Walk(func(relative string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if relative == "." {
+			return nil
+		}
+		if entry.IsDir() {
+			dirs = append(dirs, relative)
+			return nil
+		}
+		kind := model.Regular
+		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+			kind = model.Symlink
+		}
+		files[relative] = model.FileVersion{Kind: kind}
+		return nil
+	})
+	return files, dirs, err
+}
+
+func (e *Engine) destroyForceBroken(ctx context.Context, record registration, dryRun bool) (Report, error) {
+	report := Report{Command: "destroy", Plan: &Plan{Action: "destroy", Files: []string{record.Name}, Effects: []string{"Verify ownership and force-discard an unrecoverable lane without following shared links", "Retain separate review worktrees and shared targets"}}}
+	if dryRun {
+		report.Message = "Force-discard of unrecoverable lane planned; nothing was changed."
+		return report, nil
+	}
+	registry, registryLock, err := e.rootLock()
+	if err != nil {
+		return report, err
+	}
+	defer registry.Close()
+	defer registryLock.Close()
+	record, err = e.readRegistration(record.Name)
+	if err != nil {
+		return report, err
+	}
+	if record.Phase != "ready" {
+		return report, model.Fail(3, "recovery-required", "The lane changed state while it was being discarded; read its status and try again")
+	}
+	info, err := os.Lstat(record.Path)
+	if err != nil {
+		return report, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return report, model.Fail(3, "ownership-mismatch", "The lane path is not a directory ParaGit created; nothing was deleted")
+	}
+	root, err := e.openFileRoot(record.Path)
+	if err != nil {
+		return report, err
+	}
+	var laneLock *state.Lock
+	if _, metaErr := root.Lstat(".paragit"); metaErr == nil {
+		laneLock, err = state.Acquire(root, ".paragit/lock")
+		if err != nil {
+			root.Close()
+			return report, err
+		}
+		store := state.New(root)
+		snap, loadErr := store.Load()
+		if loadErr != nil {
+			laneLock.Close()
+			root.Close()
+			return report, loadErr
+		}
+		if snap.Manifest.ID != record.ID || snap.Manifest.Name != record.Name || snap.Manifest.CommonGitDir != e.Repository.CommonDir {
+			laneLock.Close()
+			root.Close()
+			return report, model.Fail(3, "ownership-mismatch", "Registry and lane metadata disagree")
+		}
+	}
+	files, dirs, walkErr := collectEntriesForForceDelete(root)
+	if laneLock != nil {
+		laneLock.Close()
+	}
+	root.Close()
+	if walkErr != nil {
+		return report, walkErr
+	}
+	record.Phase = "deleting"
+	record.Force = true
+	record.Quarantine = filepath.Join(e.WorkRoot, ".paragit-trash-"+record.ID)
+	record.DeleteFiles = files
+	record.DeleteDirs = dirs
+	if err = saveRegistration(registry, record); err != nil {
+		return report, err
+	}
+	if err = leaveDestroyingLane(record.Path, e.WorkRoot); err != nil {
+		return report, fmt.Errorf("cannot leave lane before deletion: %w", err)
+	}
+	if err = e.finishDeletion(ctx, registry, record); err != nil {
+		return report, fmt.Errorf("deletion stopped with recoverable registry state: %w", err)
+	}
+	report.Message = "Unrecoverable lane force-discarded: its directory, registration and pinned ref are gone."
+	return report, nil
+}
+
+func (e *Engine) destroyForceDeleting(ctx context.Context, record registration, dryRun bool) (Report, error) {
+	report := Report{Command: "destroy", Plan: &Plan{Action: "destroy", Files: []string{record.Name}, Effects: []string{"Force-complete quarantined deletion without following shared links", "Retain separate review worktrees and shared targets"}}}
+	if dryRun {
+		report.Message = "Force-cleanup of quarantined lane planned; nothing was changed."
+		return report, nil
+	}
+	registry, registryLock, err := e.rootLock()
+	if err != nil {
+		return report, err
+	}
+	defer registry.Close()
+	defer registryLock.Close()
+	record, err = e.readRegistration(record.Name)
+	if err != nil {
+		return report, err
+	}
+	if record.Phase != "deleting" {
+		return report, model.Fail(3, "recovery-required", "The lane changed state while it was being discarded; read its status and try again")
+	}
+	expected := filepath.Join(e.WorkRoot, ".paragit-trash-"+record.ID)
+	if info, statErr := os.Lstat(expected); statErr == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return report, model.Fail(3, "ownership-mismatch", "Quarantine path is not a directory ParaGit created; nothing was deleted")
+		}
+		root, openErr := e.openFileRoot(expected)
+		if openErr != nil {
+			return report, openErr
+		}
+		files, dirs, walkErr := collectEntriesForForceDelete(root)
+		root.Close()
+		if walkErr != nil {
+			return report, walkErr
+		}
+		record.DeleteFiles = files
+		record.DeleteDirs = dirs
+		record.DeleteVolatile = nil
+	} else if !os.IsNotExist(statErr) {
+		return report, statErr
+	}
+	record.Force = true
+	record.Quarantine = expected
+	if err = saveRegistration(registry, record); err != nil {
+		return report, err
+	}
+	if err = e.finishDeletion(ctx, registry, record); err != nil {
+		return report, fmt.Errorf("deletion stopped with recoverable registry state: %w", err)
+	}
+	report.Message = "Quarantined lane force-discarded: its directory, registration and pinned ref are gone."
+	return report, nil
+}
+
 func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, record registration) error {
-	expected := filepath.Join(e.WorkRoot, ".workcopy-trash-"+record.ID)
+	expected := filepath.Join(e.WorkRoot, ".paragit-trash-"+record.ID)
 	if record.Quarantine != expected {
 		return fmt.Errorf("invalid quarantine identity")
 	}
@@ -299,7 +479,7 @@ func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, recor
 	} else if quarantineErr != nil && !os.IsNotExist(quarantineErr) {
 		return quarantineErr
 	}
-	root, err := fsops.OpenRoot(expected)
+	root, err := e.openFileRoot(expected)
 	if err != nil {
 		return err
 	}
@@ -330,7 +510,10 @@ func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, recor
 		if !ok {
 			return model.Fail(3, "quarantine-changed", "New file in quarantine: "+name)
 		}
-		if !record.Force && !volatile[name] {
+		if volatile[name] {
+			return verifyDiscardKind(name, entry.Type(), before.Kind)
+		}
+		if !record.Force {
 			current, _, readErr := state.ReadVersion(root, name, before, false)
 			if readErr != nil {
 				return readErr
@@ -350,7 +533,7 @@ func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, recor
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool {
-		a, b := strings.HasPrefix(names[i], ".workcopy/"), strings.HasPrefix(names[j], ".workcopy/")
+		a, b := strings.HasPrefix(names[i], ".paragit/"), strings.HasPrefix(names[j], ".paragit/")
 		if a != b {
 			return !a
 		}
@@ -361,13 +544,19 @@ func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, recor
 			root.Close()
 			return err
 		}
-		if _, err = root.Lstat(name); os.IsNotExist(err) {
+		info, statErr := root.Lstat(name)
+		if os.IsNotExist(statErr) {
 			continue
-		} else if err != nil {
+		} else if statErr != nil {
 			root.Close()
-			return err
+			return statErr
 		}
-		if !record.Force && !volatile[name] {
+		if volatile[name] {
+			if err = verifyDiscardKind(name, info.Mode(), record.DeleteFiles[name].Kind); err != nil {
+				root.Close()
+				return err
+			}
+		} else if !record.Force {
 			current, _, readErr := state.ReadVersion(root, name, record.DeleteFiles[name], false)
 			if readErr != nil {
 				root.Close()
@@ -378,15 +567,10 @@ func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, recor
 				return model.Fail(3, "quarantine-changed", "Edited file preserved in quarantine: "+name)
 			}
 		}
-		if err = root.Remove(name); err != nil {
-			if strings.HasPrefix(name, ".git/") {
-				_ = os.Chmod(filepath.Join(root.Path, filepath.FromSlash(name)), 0600)
-				err = root.Remove(name)
-			}
-			if err != nil {
-				root.Close()
-				return err
-			}
+		allowChmod := record.Force || volatile[name] || strings.HasPrefix(name, ".git/") || strings.HasPrefix(name, ".paragit/")
+		if err = removeWithReadOnlyClear(root, name, false, allowChmod); err != nil {
+			root.Close()
+			return err
 		}
 	}
 	sort.Slice(record.DeleteDirs, func(i, j int) bool {
@@ -397,7 +581,7 @@ func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, recor
 		return record.DeleteDirs[i] > record.DeleteDirs[j]
 	})
 	for _, name := range record.DeleteDirs {
-		if err = root.Remove(name); err != nil && !os.IsNotExist(err) {
+		if err = removeWithReadOnlyClear(root, name, true, record.Force || strings.HasPrefix(name, ".git") || strings.HasPrefix(name, ".paragit")); err != nil && !os.IsNotExist(err) {
 			root.Close()
 			return err
 		}
@@ -410,4 +594,71 @@ func (e *Engine) finishDeletion(ctx context.Context, registry *fsops.Root, recor
 		return err
 	}
 	return registry.Remove(registrationPath(record.Name))
+}
+
+func removeWithReadOnlyClear(root *fsops.Root, name string, isDir, allowChmod bool) error {
+	err := root.Remove(name)
+	if err == nil || os.IsNotExist(err) || !allowChmod {
+		return err
+	}
+	info, statErr := root.Lstat(name)
+	if statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+		return err
+	}
+	if isDir && info.IsDir() {
+		_ = os.Chmod(filepath.Join(root.Path, filepath.FromSlash(name)), 0700)
+		return root.Remove(name)
+	}
+	if !isDir && info.Mode().IsRegular() {
+		_ = os.Chmod(filepath.Join(root.Path, filepath.FromSlash(name)), 0600)
+		return root.Remove(name)
+	}
+	return err
+}
+
+func (e *Engine) verifyCleanLocalGit(ctx context.Context, opened *lane) error {
+	info, err := opened.root.Lstat(".git")
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return model.Fail(3, "ownership-mismatch", "Lane .git is not a standalone directory; inspect before destroying")
+	}
+	laneDir := opened.root.Path
+	out, err := e.Repository.Run(ctx, laneDir, nil, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return model.Fail(3, "unexported-local-commits", "Local Git repository in lane has an unreadable HEAD; inspect or pass --force")
+	}
+	headOID := strings.TrimSpace(string(out))
+	if !git.ValidObjectID(headOID) {
+		return model.Fail(3, "unexported-local-commits", "Local Git repository in lane has an invalid HEAD; inspect or pass --force")
+	}
+	if expected := opened.snapshot.Manifest.LocalGitBaseline; expected != "" && headOID != expected {
+		return model.Fail(3, "unexported-local-commits", "Local Git repository in lane contains commits beyond its baseline; export them or explicitly use --force")
+	}
+	refsOut, err := e.Repository.Run(ctx, laneDir, nil, "for-each-ref", "--format=%(refname) %(objectname)")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(refsOut)), "\n") {
+		if line == "" {
+			continue
+		}
+		if line != "refs/heads/main "+headOID {
+			return model.Fail(3, "unexported-local-commits", "Local Git repository in lane contains extra branches, tags, remotes or stashes; export them or explicitly use --force")
+		}
+	}
+	if opened.snapshot.Manifest.LocalGitBaseline == "" {
+		countOut, countErr := e.Repository.Run(ctx, laneDir, nil, "rev-list", "--count", "HEAD")
+		if countErr != nil || strings.TrimSpace(string(countOut)) != "1" {
+			return model.Fail(3, "unexported-local-commits", "Local Git repository in lane contains commits beyond its baseline; export them or explicitly use --force")
+		}
+	}
+	if _, diffErr := e.Repository.Run(ctx, laneDir, nil, "diff-index", "--cached", "--quiet", "HEAD", "--"); diffErr != nil {
+		return model.Fail(3, "unexported-local-commits", "Local Git repository in lane has staged index changes; inspect or explicitly use --force")
+	}
+	return nil
 }

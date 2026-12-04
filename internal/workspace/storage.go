@@ -11,9 +11,9 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
 
 // Share registers an explicitly trusted, cooperative dependency directory. It
@@ -47,13 +47,13 @@ func (e *Engine) Share(ctx context.Context, name, relative, target, identity str
 	if containsPath(e.WorkRoot, absolute) || containsPath(absolute, e.WorkRoot) || containsPath(absolute, e.Repository.Root) {
 		return report, model.Fail(3, "dependency-target-inside-workspaces", "Dependency targets must be outside the managed workspace root and cannot contain it or the source checkout")
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
 	if !dryRun {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
@@ -73,13 +73,21 @@ func (e *Engine) Share(ctx context.Context, name, relative, target, identity str
 		}
 	}
 	if _, err = opened.root.Lstat(relative); err == nil {
-		return report, model.Fail(3, "mapping-destination-exists", "The destination already exists; Workcopy will not replace or copy it")
+		return report, model.Fail(3, "mapping-destination-exists", "The destination already exists; ParaGit will not replace or copy it")
 	} else if !os.IsNotExist(err) {
 		return report, err
 	}
-	inputs, err := e.dependencyInputs(ctx, opened)
+	candidates, err := e.candidates(ctx, opened)
 	if err != nil {
 		return report, err
+	}
+	observed, err := dependencyInputs(ctx, opened, candidates)
+	if err != nil {
+		return report, err
+	}
+	inputs := make(map[string]string, len(observed))
+	for name, input := range observed {
+		inputs[name] = input.digest
 	}
 	platform := runtime.GOOS + "/" + runtime.GOARCH
 	fingerprintBytes, err := json.Marshal(struct {
@@ -91,7 +99,7 @@ func (e *Engine) Share(ctx context.Context, name, relative, target, identity str
 	}
 	mapping := model.Mapping{Path: relative, Target: absolute, Strategy: fsops.DirectoryLinkStrategy, Protection: "cooperative-writable", Inputs: inputs, Platform: platform, DependencyIdentity: identity, Fingerprint: model.Hash(fingerprintBytes)}
 	report.Plan = &Plan{Action: "share", Files: []string{relative}, Effects: []string{"Create one managed directory link; no dependency files are copied", "Record declared dependency identity and current manifest/lockfile fingerprints"}}
-	report.Warnings = []string{"This is a writable shared directory, not a security boundary. Both lanes and the source may affect the same files.", "The declared dependency identity is owner-supplied. Workcopy detects input drift but does not certify package-manager ABI compatibility."}
+	report.Warnings = []string{"This is a writable shared directory, not a security boundary. Both lanes and the source may affect the same files.", "The declared dependency identity is owner-supplied. ParaGit detects input drift but does not certify package-manager ABI compatibility."}
 	if dryRun {
 		report.Message = "Shared dependency mapping planned; no link or metadata was created."
 		return report, nil
@@ -107,10 +115,10 @@ func (e *Engine) Share(ctx context.Context, name, relative, target, identity str
 	if err = transaction.Add(relative, model.FileVersion{Kind: model.Missing}, model.Version(model.Symlink, 0120000, body), body, true); err != nil {
 		return report, err
 	}
-	if err = transaction.Prepare(); err != nil {
+	if err = transaction.Prepare(ctx); err != nil {
 		return report, err
 	}
-	if err = transaction.Apply(); err != nil {
+	if err = transaction.Apply(ctx); err != nil {
 		return report, fmt.Errorf("dependency link could not be created; no copy fallback was attempted; recover the owned journal before continuing: %w", err)
 	}
 	report.Workspace = view(next)
@@ -128,13 +136,13 @@ func (e *Engine) Unshare(ctx context.Context, name, relative string, dryRun bool
 	if err := fsops.ValidateSourcePath(relative); err != nil {
 		return report, err
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
 	if !dryRun {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
@@ -173,10 +181,10 @@ func (e *Engine) Unshare(ctx context.Context, name, relative string, dryRun bool
 	if err = transaction.Add(relative, before, model.FileVersion{Kind: model.Missing}, nil, false); err != nil {
 		return report, err
 	}
-	if err = transaction.Prepare(); err != nil {
+	if err = transaction.Prepare(ctx); err != nil {
 		return report, err
 	}
-	if err = transaction.Apply(); err != nil {
+	if err = transaction.Apply(ctx); err != nil {
 		return report, err
 	}
 	report.Workspace = view(next)
@@ -192,40 +200,67 @@ func containsPath(parent, child string) bool {
 
 func dependencyFile(name string) bool {
 	base := path.Base(name)
-	switch base {
-	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "go.mod", "go.sum", "go.work", "go.work.sum", "packages.config", "packages.lock.json", "Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "global.json", "NuGet.Config", "nuget.config", "pyproject.toml", "poetry.lock", "uv.lock", "Pipfile", "Pipfile.lock", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile":
+	switch strings.ToLower(base) {
+	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "go.mod", "go.sum", "go.work", "go.work.sum", "packages.config", "packages.lock.json", "global.json", "nuget.config", "pyproject.toml", "poetry.lock", "uv.lock", "pipfile", "pipfile.lock", "cargo.toml", "cargo.lock", "gemfile", "gemfile.lock", "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile":
 		return true
 	}
-	return strings.HasSuffix(base, ".csproj") || strings.HasSuffix(base, ".fsproj") || strings.HasSuffix(base, ".vbproj") || strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")
+	switch strings.ToLower(path.Ext(base)) {
+	case ".csproj", ".fsproj", ".vbproj", ".props", ".targets":
+		return true
+	}
+	return strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")
 }
 
-func (e *Engine) dependencyInputs(ctx context.Context, opened *lane) (map[string]string, error) {
-	inputs := make(map[string]string)
+type dependencyInput struct {
+	digest, raw string
+	uncertain   bool
+}
+
+func dependencyInputs(ctx context.Context, opened *lane, candidates []string) (map[string]dependencyInput, error) {
+	inputs := make(map[string]dependencyInput)
 	names := map[string]bool{}
 	for name := range opened.snapshot.Baseline.Files {
 		names[name] = true
 	}
-	candidates, err := e.candidates(ctx, opened)
-	if err != nil {
-		return nil, err
-	}
 	for _, name := range candidates {
 		names[name] = true
 	}
+	customMSBuild := false
 	for name := range names {
+		switch strings.ToLower(path.Ext(name)) {
+		case ".props", ".targets":
+			customMSBuild = true
+		}
+	}
+	for name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		baseline := opened.snapshot.Baseline.Files[name]
 		if !dependencyFile(name) {
 			continue
 		}
-		current, _, err := state.ReadVersion(opened.root, name, baseline, opened.snapshot.Manifest.RespectExecutableBits)
+		current, body, err := state.ReadVersion(opened.root, name, baseline, opened.snapshot.Manifest.RespectExecutableBits)
 		if err != nil {
 			return nil, err
 		}
 		if !current.Exists() {
-			inputs[name] = "missing"
-		} else {
-			inputs[name] = current.Hash
+			inputs[name] = dependencyInput{digest: "missing", raw: "missing"}
+			continue
 		}
+		input := dependencyInput{digest: current.Hash, raw: current.Hash}
+		switch strings.ToLower(path.Ext(name)) {
+		case ".fsproj", ".vbproj":
+			input.uncertain = true
+		case ".csproj":
+			input.uncertain = true
+			if !customMSBuild && current.Kind == model.Regular {
+				if digest, ok := legacyProjectFingerprint(body); ok {
+					input.digest, input.uncertain = digest, false
+				}
+			}
+		}
+		inputs[name] = input
 	}
 	return inputs, nil
 }
@@ -234,7 +269,7 @@ func (e *Engine) SharedWarnings(ctx context.Context, name string) ([]string, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +277,21 @@ func (e *Engine) SharedWarnings(ctx context.Context, name string) ([]string, err
 	if len(opened.snapshot.Manifest.Mappings) == 0 {
 		return nil, nil
 	}
-	inputs, err := e.dependencyInputs(ctx, opened)
+	candidates, err := e.candidates(ctx, opened)
+	if err != nil {
+		return nil, err
+	}
+	return e.sharedWarnings(ctx, opened, candidates)
+}
+
+func (e *Engine) sharedWarnings(ctx context.Context, opened *lane, candidates []string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(opened.snapshot.Manifest.Mappings) == 0 {
+		return nil, nil
+	}
+	inputs, err := dependencyInputs(ctx, opened, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -252,14 +301,47 @@ func (e *Engine) SharedWarnings(ctx context.Context, name string) ([]string, err
 		if linkErr != nil || actualTarget != mapping.Target {
 			warnings = append(warnings, "Dependency mapping "+mapping.Path+" is missing, inaccessible or retargeted; repair or unshare it before building.")
 		}
-		changed := mapping.Platform != runtime.GOOS+"/"+runtime.GOARCH || len(mapping.Inputs) != len(inputs)
-		for input, hash := range inputs {
-			if mapping.Inputs[input] != hash {
-				changed = true
+		if mapping.Platform != runtime.GOOS+"/"+runtime.GOARCH {
+			warnings = append(warnings, "Dependency mapping "+mapping.Path+" records a different platform ("+mapping.Platform+"); verify the shared environment before building. ParaGit leaves the link attached.")
+		}
+		var changed, uncertain []string
+		for name, input := range inputs {
+			recorded := mapping.Inputs[name]
+			if recorded == input.digest || recorded == input.raw {
+				continue
+			}
+			if recorded != "" && strings.HasPrefix(input.digest, "msbuild-source-v1:") {
+				// An older mapping stored whole-file hashes. Only project it
+				// if the original bytes can be recovered from the pinned baseline.
+				base := opened.snapshot.Baseline.Files[name]
+				if recorded == base.Hash && base.ObjectID != "" {
+					if body, readErr := opened.objects.Read(base.ObjectID); readErr == nil && model.Hash(body) == recorded {
+						if digest, ok := legacyProjectFingerprint(body); ok && digest == input.digest {
+							continue
+						}
+					} else if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+				}
+			}
+			if input.uncertain {
+				uncertain = append(uncertain, name)
+			} else {
+				changed = append(changed, name)
 			}
 		}
-		if changed {
-			warnings = append(warnings, "Dependency mapping "+mapping.Path+" is stale: manifest/lockfile inputs or platform changed. Detach it and explicitly prepare a compatible environment before building.")
+		for name := range mapping.Inputs {
+			if _, present := inputs[name]; !present {
+				changed = append(changed, name)
+			}
+		}
+		if len(changed) != 0 {
+			sort.Strings(changed)
+			warnings = append(warnings, "Dependency mapping "+mapping.Path+" may be stale: recorded dependency inputs changed ("+strings.Join(changed, ", ")+"). Verify the shared environment before building. ParaGit leaves the link attached.")
+		}
+		if len(uncertain) != 0 {
+			sort.Strings(uncertain)
+			warnings = append(warnings, "Dependency mapping "+mapping.Path+" has project changes whose dependency impact could not be determined ("+strings.Join(uncertain, ", ")+"). Verify the shared environment before building. ParaGit leaves the link attached.")
 		}
 	}
 	return warnings, nil

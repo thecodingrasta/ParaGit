@@ -10,22 +10,31 @@ import (
 	"testing"
 	"time"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
-// BenchmarkLaneLifecycle times the operations WC-003 and WC-011 reported as
-// slow on large repositories. It is skipped unless WORKCOPY_BENCH_FILES is set,
-// so the normal suite stays fast:
+// BenchmarkLaneLifecycle and BenchmarkLaneLifecycleWorktree time lane create,
+// status, review/merge, and destroy on synthetic repositories. Both skip unless
+// PARAGIT_BENCH_FILES is set, so the normal suite stays fast:
 //
-//	WORKCOPY_BENCH_FILES=4000 go test ./internal/workspace -run '^$' -bench LaneLifecycle -benchtime=1x
+//	PARAGIT_BENCH_FILES=4000 go test ./internal/workspace -run '^$' -bench BenchmarkLaneLifecycle -benchmem -benchtime=2x
 //
-// Point TMPDIR/TEMP at the filesystem under test (ext4, NTFS, a /mnt/c drive).
-// WORKCOPY_BENCH_LANE_ROOT places the lanes on a different filesystem from the
-// repository, the layout that keeps lane I/O off a slow mount.
+// Set PARAGIT_BENCH_PACK=1 to pack repository objects before timing (real
+// repositories are mostly packed rather than loose). Point TMPDIR/TEMP at the
+// filesystem under test (ext4, NTFS, a /mnt/c drive). PARAGIT_BENCH_LANE_ROOT
+// places lanes on a different filesystem from the repository.
 func BenchmarkLaneLifecycle(b *testing.B) {
-	count, _ := strconv.Atoi(os.Getenv("WORKCOPY_BENCH_FILES"))
+	benchmarkLaneLifecycle(b, false)
+}
+
+func BenchmarkLaneLifecycleWorktree(b *testing.B) {
+	benchmarkLaneLifecycle(b, true)
+}
+
+func benchmarkLaneLifecycle(b *testing.B, worktree bool) {
+	count, _ := strconv.Atoi(os.Getenv("PARAGIT_BENCH_FILES"))
 	if count == 0 {
-		b.Skip("set WORKCOPY_BENCH_FILES to run the large-repository lifecycle benchmark")
+		b.Skip("set PARAGIT_BENCH_FILES to run the large-repository lifecycle benchmark")
 	}
 	ctx := context.Background()
 	r := testutil.NewRepository(b)
@@ -34,18 +43,20 @@ func BenchmarkLaneLifecycle(b *testing.B) {
 		r.Write(fmt.Sprintf("src/p%03d/f%04d.cs", n%80, n), fmt.Sprintf("// %d\n", n)+body)
 	}
 	r.Commit("synthetic large repository")
-	if os.Getenv("WORKCOPY_BENCH_PACK") == "1" {
+	if os.Getenv("PARAGIT_BENCH_PACK") == "1" {
 		// Real repositories are mostly packed; loose objects cost one file read each.
 		r.Git("gc", "--quiet", "--prune=now")
 	}
 	laneRoot := filepath.Join(r.Parent, "lanes")
-	if override := os.Getenv("WORKCOPY_BENCH_LANE_ROOT"); override != "" {
+	if override := os.Getenv("PARAGIT_BENCH_LANE_ROOT"); override != "" {
 		laneRoot = filepath.Join(override, filepath.Base(r.Parent))
 	}
 	e, err := New(ctx, r.Path, laneRoot)
 	if err != nil {
 		b.Fatal(err)
 	}
+	var createTotal, statusTotal, reviewTotal, destroyTotal time.Duration
+	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		name := fmt.Sprintf("bench%d", i)
@@ -54,19 +65,34 @@ func BenchmarkLaneLifecycle(b *testing.B) {
 		if createErr != nil {
 			b.Fatal(createErr)
 		}
-		b.ReportMetric(time.Since(started).Seconds(), "create-s")
+		createTotal += time.Since(started)
+
 		started = time.Now()
 		if _, err = e.Status(ctx, name); err != nil {
 			b.Fatal(err)
 		}
-		b.ReportMetric(time.Since(started).Seconds(), "status-s")
+		statusTotal += time.Since(started)
+
+		b.StopTimer()
 		if err = os.WriteFile(filepath.Join(created.Workspace.Path, "src", "p000", "f0000.cs"), []byte("changed\n"), 0644); err != nil {
 			b.Fatal(err)
 		}
+		b.StartTimer()
+
 		started = time.Now()
-		if _, err = e.Merge(ctx, name, MergeOptions{}, false); err != nil {
+		if _, err = e.Merge(ctx, name, MergeOptions{Worktree: worktree}, false); err != nil {
 			b.Fatal(err)
 		}
-		b.ReportMetric(time.Since(started).Seconds(), "review-s")
+		reviewTotal += time.Since(started)
+
+		started = time.Now()
+		if _, err = e.Destroy(ctx, name, true, false); err != nil {
+			b.Fatal(err)
+		}
+		destroyTotal += time.Since(started)
 	}
+	b.ReportMetric(createTotal.Seconds()/float64(b.N), "create-s/op")
+	b.ReportMetric(statusTotal.Seconds()/float64(b.N), "status-s/op")
+	b.ReportMetric(reviewTotal.Seconds()/float64(b.N), "review-s/op")
+	b.ReportMetric(destroyTotal.Seconds()/float64(b.N), "destroy-s/op")
 }

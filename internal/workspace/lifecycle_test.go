@@ -3,10 +3,10 @@ package workspace
 import (
 	"context"
 	"os"
+	"paragit/internal/testutil"
 	"path/filepath"
 	"runtime"
 	"testing"
-	"workcopy/internal/testutil"
 )
 
 func fixtureLane(t *testing.T) (*testutil.Repository, *Engine, string) {
@@ -73,7 +73,7 @@ func TestCreateRejectsChangedAdmittedCommitBeforeWriting(t *testing.T) {
 	if _, err = os.Stat(e.WorkRoot); !os.IsNotExist(err) {
 		t.Fatal("stale admitted creation persisted a work root")
 	}
-	if pins := r.Git("for-each-ref", "--format=%(refname)", "refs/workcopy/"); pins != "" {
+	if pins := r.Git("for-each-ref", "--format=%(refname)", "refs/paragit/"); pins != "" {
 		t.Fatal("stale creation left pins", pins)
 	}
 }
@@ -207,12 +207,58 @@ func TestCreateWithLocalGitIsStandaloneNotWorktree(t *testing.T) {
 	r.GitAt(lane, "", "-c", "user.name=Dev", "-c", "user.email=dev@example.invalid", "commit", "-m", "local lane commit")
 	st, err := e.Status(ctx, "task")
 	if err != nil || len(st.Changes) != 1 || st.Changes[0].Path != "b.txt" {
-		t.Fatalf("workcopy status must still see lane edit after local git commit: %+v %v", st.Changes, err)
+		t.Fatalf("paragit status must still see lane edit after local git commit: %+v %v", st.Changes, err)
 	}
 	if _, err := e.Destroy(ctx, "task", true, false); err != nil {
 		t.Fatalf("destroy LocalGit lane failed: %v", err)
 	}
 	if _, err := os.Stat(lane); !os.IsNotExist(err) {
 		t.Fatalf("destroyed LocalGit lane still exists: %v", err)
+	}
+}
+
+func TestLocalGitProtectsCommitsAndStagesForceTrackedGitignoredFiles(t *testing.T) {
+	r := testutil.NewRepository(t)
+	r.Write(".gitignore", "forced.bin\n")
+	r.Write("forced.bin", "tracked-despite-gitignore\n")
+	r.Git("add", "-f", "forced.bin", ".gitignore")
+	r.Commit("force tracked ignored file")
+	root := filepath.Join(r.Parent, "lanes")
+	e, err := New(t.Context(), r.Path, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := e.Create(t.Context(), "gitlane", CreateOptions{AllowTempRoot: true, All: true, LocalGit: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane := created.Workspace.Path
+	if status := r.GitAt(lane, "", "status", "--porcelain"); status != "" {
+		t.Fatalf("force-tracked gitignored file missing from LocalGit baseline commit, status=%q", status)
+	}
+	// Clean LocalGit lane (no extra branches/commits/tags/stashes) must destroy without --force.
+	if _, err = e.Destroy(t.Context(), "gitlane", false, false); err != nil {
+		t.Fatalf("unforced destroy of clean LocalGit lane failed: %v", err)
+	}
+
+	// Now create another LocalGit lane, make a local commit on a side branch, switch back to main (clean working tree),
+	// and confirm unforced Destroy refuses so unpromoted local commits are not silently lost!
+	created2, err := e.Create(t.Context(), "gitlane2", CreateOptions{AllowTempRoot: true, All: true, LocalGit: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane2 := created2.Workspace.Path
+	r.GitAt(lane2, "", "checkout", "-b", "wip")
+	if err = os.WriteFile(filepath.Join(lane2, "forced.bin"), []byte("wip-commit\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	r.GitAt(lane2, "", "add", "forced.bin")
+	r.GitAt(lane2, "", "-c", "user.name=Dev", "-c", "user.email=dev@example.invalid", "commit", "-m", "wip")
+	r.GitAt(lane2, "", "checkout", "main")
+	if _, err = e.Destroy(t.Context(), "gitlane2", false, false); failureCode(t, err) != "unexported-local-commits" {
+		t.Fatalf("expected unexported-local-commits on unforced destroy, got: %v", err)
+	}
+	if _, err = e.Destroy(t.Context(), "gitlane2", true, false); err != nil {
+		t.Fatalf("forced destroy must clean up LocalGit lane: %v", err)
 	}
 }

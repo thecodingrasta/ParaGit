@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/state"
+	"paragit/internal/testutil"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
-	"workcopy/internal/testutil"
 )
 
 func TestMainIndexCannotExposeIgnoredLaneFiles(t *testing.T) {
@@ -51,7 +52,7 @@ func TestTenOfTwentyFiveProfileAndRepeatedExpansion(t *testing.T) {
 			t.Fatalf("daily profile selected %s at position %d; expected %s", entry.Name(), index, expected)
 		}
 	}
-	for _, required := range []string{"README.md", ".workcopy.json", "Directory.Build.props", "Monorepo.sln"} {
+	for _, required := range []string{"README.md", ".paragit.json", "Directory.Build.props", "Monorepo.sln"} {
 		if _, err = os.Stat(filepath.Join(created.Workspace.Path, required)); err != nil {
 			t.Errorf("root file missing from lane: %s: %v", required, err)
 		}
@@ -159,7 +160,7 @@ func TestSourceSymlinksArePreservedButEscapingLinksAreRejected(t *testing.T) {
 }
 func TestRecoveryCompletesPartialSourceUpdate(t *testing.T) {
 	_, e, lane := fixtureLane(t)
-	opened, err := e.openLane("task")
+	opened, err := e.openLane(t.Context(), "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +173,7 @@ func TestRecoveryCompletesPartialSourceUpdate(t *testing.T) {
 	if err = tx.Add("b.txt", next.Baseline.Files["b.txt"], after, []byte("recovered\n"), false); err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.Prepare(); err != nil {
+	if err = tx.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	opened.close()
@@ -218,7 +219,7 @@ func TestContentDoesNotReadConflictObjectsDuringWriterMutation(t *testing.T) {
 	}
 
 	child := exec.Command(os.Args[0], "-test.run=^TestContentWriterLockHelper$", "--", lane)
-	child.Env = append(os.Environ(), "WORKCOPY_CONTENT_LOCK_HELPER=1")
+	child.Env = append(os.Environ(), "PARAGIT_CONTENT_LOCK_HELPER=1")
 	stdout, err := child.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +254,7 @@ func TestContentDoesNotReadConflictObjectsDuringWriterMutation(t *testing.T) {
 }
 
 func TestContentWriterLockHelper(t *testing.T) {
-	if os.Getenv("WORKCOPY_CONTENT_LOCK_HELPER") != "1" {
+	if os.Getenv("PARAGIT_CONTENT_LOCK_HELPER") != "1" {
 		return
 	}
 	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "--" {
@@ -264,7 +265,7 @@ func TestContentWriterLockHelper(t *testing.T) {
 		panic(err)
 	}
 	defer root.Close()
-	lock, err := state.Acquire(root, ".workcopy/lock")
+	lock, err := state.Acquire(root, ".paragit/lock")
 	if err != nil {
 		panic(err)
 	}
@@ -292,12 +293,12 @@ func TestConflictsSurviveRestartAndNewUpstreamCommits(t *testing.T) {
 }
 func TestCopiedLaneCannotBeDestroyedAsOriginal(t *testing.T) {
 	_, e, lane := fixtureLane(t)
-	body, _ := os.ReadFile(filepath.Join(lane, ".workcopy", "manifest.json"))
+	body, _ := os.ReadFile(filepath.Join(lane, ".paragit", "manifest.json"))
 	var snapshot model.Snapshot
 	json.Unmarshal(body, &snapshot)
 	snapshot.Manifest.ID = strings.Repeat("f", 32)
 	changed, _ := json.Marshal(snapshot)
-	os.WriteFile(filepath.Join(lane, ".workcopy", "manifest.json"), changed, 0600)
+	os.WriteFile(filepath.Join(lane, ".paragit", "manifest.json"), changed, 0600)
 	if _, err := e.Destroy(context.Background(), "task", true, false); err == nil {
 		t.Fatal("ownership mismatch accepted")
 	}
@@ -324,7 +325,7 @@ func TestNoUnexpectedTransactionJunkAfterSuccessfulCreate(t *testing.T) {
 	}
 	// Source is written straight from Git, so the object store is never even
 	// created; an empty one is equally acceptable. Anything else is a duplicate.
-	entries, err := os.ReadDir(filepath.Join(lane, ".workcopy", "objects"))
+	entries, err := os.ReadDir(filepath.Join(lane, ".paragit", "objects"))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -353,12 +354,112 @@ func TestLocalCaseCollisionIsRejectedBeforeReviewCreation(t *testing.T) {
 	if _, err := e.Merge(context.Background(), "task", MergeOptions{}, false); err == nil {
 		t.Fatal("nonportable local collision reached review preparation")
 	}
-	opened, err := e.openLane("task")
+	opened, err := e.openLane(t.Context(), "task")
 	if err != nil {
 		t.Fatal("rejection left a pending operation:", err)
 	}
 	defer opened.close()
 	if len(opened.snapshot.Manifest.Reviews) != 0 {
 		t.Fatal("collision created a review receipt")
+	}
+}
+
+func TestValidatePortableNamesCatchesUnicodeSimpleFoldCollisions(t *testing.T) {
+	if err := validatePortableNames([]string{"src/ς.txt", "src/σ.txt"}); err == nil {
+		t.Fatal("accepted Greek sigma/final-sigma case collision")
+	}
+}
+
+func TestAgentContextRefreshAdvancesExitCodeAndPreservesCaseFoldedCopies(t *testing.T) {
+	r, e, lane := fixtureLane(t)
+	first, err := e.AgentContextFor(t.Context(), "task", true, false, []string{"codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Refreshing agent selection with no file additions/updates/removals still updates ContextAgents generation -> exit 0, not 4.
+	rep, err := e.AgentContextFor(t.Context(), "task", true, false, []string{"kiro"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode != 0 || rep.Generation <= first.Generation {
+		t.Fatalf("mutating agent-context refresh returned exit=%d generation=%d (prev=%d)", rep.ExitCode, rep.Generation, first.Generation)
+	}
+	r.Write("CLAUDE.md", "# rules\n")
+	if _, err := e.AgentContextFor(t.Context(), "task", true, false, []string{"claude"}); err != nil {
+		t.Fatal(err)
+	}
+	// On case-insensitive volumes, replacing CLAUDE.md with lowercase claude.md must NOT be promoted as source.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		if err = os.Remove(filepath.Join(lane, "CLAUDE.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(lane, "claude.md"), []byte("secret-edited"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := e.Status(t.Context(), "task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range st.Changes {
+			if strings.EqualFold(c.Path, "claude.md") {
+				t.Fatalf("case-renamed agent context leaked into source status: %+v", st.Changes)
+			}
+		}
+	}
+}
+
+func TestRepositoryOverHundredThousandPathsIsRefused(t *testing.T) {
+	r := testutil.NewRepository(t)
+	blob := r.GitInput("hello\n", "hash-object", "-w", "--stdin")
+	var subInput strings.Builder
+	for j := 0; j < 1000; j++ {
+		fmt.Fprintf(&subInput, "100644 blob %s\tf%04d.txt\n", blob, j)
+	}
+	subTree := r.GitInput(subInput.String(), "mktree")
+	var rootInput strings.Builder
+	for i := 0; i < 101; i++ {
+		fmt.Fprintf(&rootInput, "040000 tree %s\td%03d\n", subTree, i)
+	}
+	rootTree := r.GitInput(rootInput.String(), "mktree")
+	commit := r.GitInput("101k paths\n", "commit-tree", rootTree)
+	r.Git("update-ref", "refs/heads/main", commit)
+
+	e, err := New(t.Context(), r.Path, filepath.Join(r.Parent, "lanes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Create(t.Context(), "huge", CreateOptions{AllowTempRoot: true, All: true}, false); failureCode(t, err) != "tree-too-large" {
+		t.Fatalf("expected tree-too-large refusal for --all on 101,000 paths, got: %v", err)
+	}
+	// Narrow project selection on the same 101,000-path repo must succeed end-to-end.
+	created, err := e.Create(t.Context(), "narrow", CreateOptions{AllowTempRoot: true, Projects: []string{"d000"}}, false)
+	if err != nil {
+		t.Fatalf("narrow project selection failed on 101k-path repo: %v", err)
+	}
+	if len(created.Plan.Files) != 1000 {
+		t.Fatalf("expected 1000 files in d000, got %d", len(created.Plan.Files))
+	}
+	if _, err = e.Expand(t.Context(), "narrow", []string{"d001"}, false); err != nil {
+		t.Fatalf("expand d001 on 101k-path repo failed: %v", err)
+	}
+	if err = os.WriteFile(filepath.Join(created.Workspace.Path, "d000", "f0000.txt"), []byte("narrow edit\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Sync(t.Context(), "narrow", false); err != nil {
+		t.Fatalf("sync on 101k-path repo failed: %v", err)
+	}
+	review, err := e.Merge(t.Context(), "narrow", MergeOptions{}, false)
+	if err != nil || review.Review == nil || review.Review.Worktree {
+		t.Fatalf("worktree-free merge on 101k-path repo failed: %+v %v", review.Review, err)
+	}
+	if _, err = e.Merge(t.Context(), "narrow", MergeOptions{Commit: true, Approve: true, ReviewID: review.Review.ID, Message: "narrow commit"}, false); err != nil {
+		t.Fatalf("worktree-free commit on 101k-path repo failed: %v", err)
+	}
+	batch, err := e.PrepareBatch(t.Context(), []string{"narrow"}, "main", false)
+	if err != nil || batch.Batch == nil || batch.Batch.State != "prepared" {
+		t.Fatalf("PrepareBatch on 101k-path repo failed: %+v %v", batch.Batch, err)
+	}
+	if _, err = e.Destroy(t.Context(), "narrow", true, false); err != nil {
+		t.Fatalf("destroy narrow lane failed: %v", err)
 	}
 }

@@ -4,13 +4,14 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
 )
 
 func sourceRoot(t *testing.T) string {
@@ -23,13 +24,26 @@ func sourceRoot(t *testing.T) string {
 }
 func TestRequiredPublicAssetsAndLocalDocumentationLinks(t *testing.T) {
 	root := sourceRoot(t)
-	for _, name := range []string{"README.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "SUPPORT.md", "LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md", "AGENTS.md", ".editorconfig", ".gitattributes", "docs/validation.md", "scripts/dev.sh", "scripts/dev.ps1", ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/pull_request_template.md", "schema/workcopy.schema.json", "schema/response.schema.json"} {
+	for _, name := range []string{"README.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "SUPPORT.md", "LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md", "AGENTS.md", ".editorconfig", ".gitattributes", "docs/validation.md", "scripts/dev.sh", "scripts/dev.ps1", ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/pull_request_template.md", "schema/paragit.schema.json", "schema/response.schema.json"} {
 		body, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil || len(body) == 0 {
 			t.Errorf("required asset %s: %v", name, err)
 		}
 	}
 	links := regexp.MustCompile(`\[[^\]]*\]\(([^)]+)\)`)
+	headingAnchors := map[string]map[string]bool{}
+	loadAnchors := func(file string) (map[string]bool, error) {
+		if anchors, ok := headingAnchors[file]; ok {
+			return anchors, nil
+		}
+		raw, readErr := os.ReadFile(file)
+		if readErr != nil {
+			return nil, readErr
+		}
+		anchors := markdownHeadingAnchors(string(raw))
+		headingAnchors[file] = anchors
+		return anchors, nil
+	}
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -48,12 +62,29 @@ func TestRequiredPublicAssetsAndLocalDocumentationLinks(t *testing.T) {
 			return err
 		}
 		for _, match := range links.FindAllSubmatch(body, -1) {
-			target := strings.SplitN(string(match[1]), "#", 2)[0]
-			if target == "" || strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") {
+			rawTarget := string(match[1])
+			if strings.Contains(rawTarget, "://") || strings.HasPrefix(rawTarget, "mailto:") {
 				continue
 			}
-			if _, err = os.Stat(filepath.Join(filepath.Dir(name), filepath.FromSlash(target))); err != nil {
+			parts := strings.SplitN(rawTarget, "#", 2)
+			target := parts[0]
+			resolved := name
+			if target != "" {
+				resolved = filepath.Join(filepath.Dir(name), filepath.FromSlash(target))
+			}
+			if _, err = os.Stat(resolved); err != nil {
 				t.Errorf("broken local link in %s: %s", name, target)
+				continue
+			}
+			if len(parts) == 2 && parts[1] != "" && filepath.Ext(resolved) == ".md" {
+				anchors, anchorErr := loadAnchors(resolved)
+				if anchorErr != nil {
+					t.Errorf("reading target for anchor %s in %s: %v", rawTarget, name, anchorErr)
+					continue
+				}
+				if !anchors[parts[1]] {
+					t.Errorf("broken markdown anchor in %s: %s", name, rawTarget)
+				}
 			}
 		}
 		return nil
@@ -62,9 +93,52 @@ func TestRequiredPublicAssetsAndLocalDocumentationLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func markdownHeadingAnchors(markdown string) map[string]bool {
+	anchors := map[string]bool{}
+	seen := map[string]int{}
+	inFence := false
+	mdLink := regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	for _, line := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence || !strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		heading := strings.TrimLeft(trimmed, "#")
+		if len(heading) == len(trimmed) || (heading != "" && heading[0] != ' ' && heading[0] != '\t') {
+			continue
+		}
+		heading = strings.TrimSpace(strings.TrimRight(heading, "# "))
+		heading = mdLink.ReplaceAllString(heading, "$1")
+		var b strings.Builder
+		for _, r := range strings.ToLower(heading) {
+			switch {
+			case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
+				b.WriteRune(r)
+			case r == ' ':
+				b.WriteByte('-')
+			}
+		}
+		slug := b.String()
+		if slug == "" {
+			continue
+		}
+		if n := seen[slug]; n > 0 {
+			anchors[slug+"-"+strconv.Itoa(n)] = true
+		} else {
+			anchors[slug] = true
+		}
+		seen[slug]++
+	}
+	return anchors
+}
 func TestPublishedConfigurationExamplesCreateRealLanes(t *testing.T) {
 	root := sourceRoot(t)
-	entries, err := filepath.Glob(filepath.Join(root, "examples", "*.workcopy.json"))
+	entries, err := filepath.Glob(filepath.Join(root, "examples", "*.paragit.json"))
 	if err != nil || len(entries) != 3 {
 		t.Fatal("configuration examples missing", err)
 	}
@@ -79,7 +153,7 @@ func TestPublishedConfigurationExamplesCreateRealLanes(t *testing.T) {
 				t.Fatal("invalid example", err)
 			}
 			r := testutil.NewRepository(t)
-			r.Write(".workcopy.json", string(body))
+			r.Write(".paragit.json", string(body))
 			r.Write("README.md", "Fixture\n")
 			if len(config.Projects) == 0 {
 				r.Write("src/App/App.csproj", "<Project/>\n")
@@ -147,7 +221,7 @@ func TestWorkflowsPinRemoteActionsAndKeepReleaseManual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, gate := range []string{"github.event_name == 'push'", "github.ref == 'refs/heads/main'", "WORKCOPY_NODE_LANE_ACCEPTANCE: '1'", "WORKCOPY_DOTNET_LANE_ACCEPTANCE: '1'", "libsynchronization.a", "--native"} {
+	for _, gate := range []string{"github.event_name == 'push'", "github.ref == 'refs/heads/main'", "PARAGIT_NODE_LANE_ACCEPTANCE: '1'", "PARAGIT_DOTNET_LANE_ACCEPTANCE: '1'", "libsynchronization.a", "--native"} {
 		if !strings.Contains(string(ci), gate) {
 			t.Errorf("CI gate missing: %s", gate)
 		}

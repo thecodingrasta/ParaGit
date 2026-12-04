@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,11 +17,15 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
-type Repository struct{ Root, CommonDir, Executable string }
+type Repository struct {
+	Root, CommonDir, Executable string
+	FileLimit                   int64
+}
 type TreeEntry struct {
 	Mode     uint32
 	ObjectID string
@@ -32,7 +37,7 @@ var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func ValidObjectID(value string) bool { return objectID.MatchString(value) }
 
-// commitMetadataEnvironment lists the only GIT_* variables Workcopy passes to
+// commitMetadataEnvironment lists the only GIT_* variables ParaGit passes to
 // Git. They set who authored a review commit and when, which is how CI jobs and
 // containers normally supply an identity. Variables that redirect Git to
 // another repository, work tree, index or config (GIT_DIR, GIT_WORK_TREE,
@@ -54,7 +59,7 @@ func Environment() []string {
 }
 
 // RunUnforced runs a read-only Git command with the repository's own
-// configuration and none of the overrides Workcopy applies to itself, for
+// configuration and none of the overrides ParaGit applies to itself, for
 // questions about how the user's Git is set up.
 func (r *Repository) RunUnforced(ctx context.Context, directory string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, r.Executable, append([]string{"--no-pager", "-C", directory}, args...)...)
@@ -67,7 +72,7 @@ func (r *Repository) Command(ctx context.Context, directory string, args ...stri
 	if runtime.GOOS == "windows" {
 		// Git for Windows refuses paths of 260 characters or more unless told
 		// otherwise, however the operating system is configured. Review
-		// worktrees sit deep inside a lane root, so Workcopy's own Git commands
+		// worktrees sit deep inside a lane root, so ParaGit's own Git commands
 		// always allow them. It does not touch the repository's configuration.
 		prefix = append(prefix, "-c", "core.longpaths=true")
 	}
@@ -100,29 +105,91 @@ func (r *Repository) Run(ctx context.Context, directory string, input []byte, ar
 func (r *Repository) RunReader(ctx context.Context, directory string, input io.Reader, args ...string) ([]byte, error) {
 	command := r.Command(ctx, directory, args...)
 	command.Stdin = input
-	var output, diagnostics bytes.Buffer
-	command.Stdout = &limitedWriter{Writer: &output, Remaining: 64 << 20}
-	command.Stderr = &limitedWriter{Writer: &diagnostics, Remaining: 64 << 10}
-	if err := command.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	return runCaptured(ctx, command, "git "+args[0])
+}
+
+func runCaptured(ctx context.Context, command *exec.Cmd, operation string) ([]byte, error) {
+	var interruption commandInterruption
+	interruption.observe(command)
+	var input observedInput
+	if command.Stdin != nil {
+		if _, file := command.Stdin.(*os.File); !file {
+			input.Reader = command.Stdin
+			command.Stdin = &input
 		}
-		return nil, fmt.Errorf("git %s failed: %w: %s", args[0], err, strings.TrimSpace(diagnostics.String()))
+	}
+	var output, diagnostics bytes.Buffer
+	stdout := &limitedWriter{Writer: &output, Remaining: 64 << 20}
+	stderr := &limitedWriter{Writer: &diagnostics, Remaining: 64 << 10}
+	command.Stdout, command.Stderr = stdout, stderr
+	if err := command.Run(); err != nil {
+		err = commandFailure(err, errors.Join(input.err, stdout.err, stderr.err), interruption.occurred(), ctx.Err())
+		return nil, fmt.Errorf("%s failed: %w: %s", operation, err, strings.TrimSpace(diagnostics.String()))
 	}
 	return output.Bytes(), nil
+}
+
+type commandInterruption struct {
+	mu          sync.Mutex
+	interrupted bool
+}
+
+func (i *commandInterruption) observe(command *exec.Cmd) {
+	if cancel := command.Cancel; cancel != nil {
+		command.Cancel = func() error {
+			i.mu.Lock()
+			defer i.mu.Unlock()
+			err := cancel()
+			i.interrupted = err == nil
+			return err
+		}
+	}
+}
+
+func (i *commandInterruption) occurred() bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.interrupted
+}
+
+func commandFailure(runErr, transferErr error, interrupted bool, contextErr error) error {
+	if transferErr != nil {
+		return transferErr
+	}
+	var exit *exec.ExitError
+	if interrupted && contextErr != nil && errors.As(runErr, &exit) {
+		return contextErr
+	}
+	return runErr
+}
+
+type observedInput struct {
+	io.Reader
+	err error
+}
+
+func (r *observedInput) Read(buffer []byte) (int, error) {
+	n, err := r.Reader.Read(buffer)
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	return n, err
 }
 
 type limitedWriter struct {
 	Writer    io.Writer
 	Remaining int64
+	err       error
 }
 
 func (w *limitedWriter) Write(p []byte) (int, error) {
 	if int64(len(p)) > w.Remaining {
-		return 0, fmt.Errorf("Git output exceeded limit")
+		w.err = fmt.Errorf("Git output exceeded limit")
+		return 0, w.err
 	}
 	n, err := w.Writer.Write(p)
 	w.Remaining -= int64(n)
+	w.err = err
 	return n, err
 }
 func Open(ctx context.Context, directory string) (*Repository, error) {
@@ -162,13 +229,13 @@ func (r *Repository) classifyOpenFailure(ctx context.Context, directory string, 
 		return cause
 	}
 	if strings.Contains(cause.Error(), "dubious ownership") {
-		return model.Fail(3, "git-unsafe-directory", "Git refuses this repository because it is owned by a different account than the one running Workcopy ("+directory+"). This is common when WSL, a container or another user touches a Windows-owned checkout. Run Workcopy as the owner, or add the directory to Git's safe.directory list yourself (git config --global --add safe.directory <path>); Workcopy never edits Git configuration.")
+		return model.Fail(3, "git-unsafe-directory", "Git refuses this repository because it is owned by a different account than the one running ParaGit ("+directory+"). This is common when WSL, a container or another user touches a Windows-owned checkout. Run ParaGit as the owner, or add the directory to Git's safe.directory list yourself (git config --global --add safe.directory <path>); ParaGit never edits Git configuration.")
 	}
 	if body, err := r.Run(ctx, directory, nil, "rev-parse", "--is-bare-repository"); err == nil && strings.TrimSpace(string(body)) == "true" {
-		return model.Fail(3, "bare-repository", directory+" is a bare Git repository. Lanes are cut from a repository with a working tree: run Workcopy from a normal clone, or pass --repo for one.")
+		return model.Fail(3, "bare-repository", directory+" is a bare Git repository. Lanes are cut from a repository with a working tree: run ParaGit from a normal clone, or pass --repo for one.")
 	}
 	if _, err := r.Run(ctx, directory, nil, "rev-parse", "--git-dir"); err != nil {
-		return model.Fail(3, "not-a-repository", directory+" is not inside a Git repository. Run Workcopy from a checkout, or pass --repo DIRECTORY.")
+		return model.Fail(3, "not-a-repository", directory+" is not inside a Git repository. Run ParaGit from a checkout, or pass --repo DIRECTORY.")
 	}
 	return cause
 }
@@ -214,59 +281,137 @@ func (r *Repository) Resolve(ctx context.Context, ref string) (string, string, e
 	}
 	return ref, commit, nil
 }
+
+const (
+	// MaxSelectedPaths bounds how many tracked files ParaGit will materialize
+	// into a lane or on-disk review directory.
+	MaxSelectedPaths = 100_000
+	// MaxRepositoryPaths bounds total ls-tree entries scanned in one commit.
+	MaxRepositoryPaths = 1_000_000
+)
+
 func (r *Repository) Tree(ctx context.Context, commit string) (map[string]TreeEntry, error) {
+	return r.TreeFiltered(ctx, commit, nil)
+}
+
+// TreeFiltered streams `git ls-tree -r -z -l` for commit, retaining only entries
+// matching accept (all entries up to MaxRepositoryPaths when accept is nil, or
+// up to MaxSelectedPaths retained entries when accept != nil).
+func (r *Repository) TreeFiltered(ctx context.Context, commit string, accept func(string) bool) (map[string]TreeEntry, error) {
 	if !ValidObjectID(commit) {
 		return nil, fmt.Errorf("invalid commit ID")
 	}
-	body, err := r.Run(ctx, r.Root, nil, "ls-tree", "-r", "-z", "-l", commit)
+	command := r.Command(ctx, r.Root, "ls-tree", "-r", "-z", "-l", commit)
+	var interruption commandInterruption
+	interruption.observe(command)
+	out, err := command.StdoutPipe()
 	if err != nil {
 		return nil, err
 	}
+	var diagnostics bytes.Buffer
+	command.Stderr = &limitedWriter{Writer: &diagnostics, Remaining: 64 << 10}
+	if err = command.Start(); err != nil {
+		_ = out.Close()
+		return nil, err
+	}
 	result := make(map[string]TreeEntry)
-	for _, record := range bytes.Split(body, []byte{0}) {
-		if len(record) == 0 {
-			continue
+	reader := bufio.NewReaderSize(out, 64<<10)
+	scanned := 0
+	var parseErr error
+	for {
+		record, readErr := reader.ReadBytes(0)
+		if len(record) > 0 && record[len(record)-1] == 0 {
+			record = record[:len(record)-1]
 		}
-		header, name, ok := strings.Cut(string(record), "\t")
-		if !ok {
-			return nil, fmt.Errorf("invalid Git tree record")
-		}
-		fields := strings.Fields(header)
-		if len(fields) != 4 {
-			return nil, fmt.Errorf("invalid Git tree header")
-		}
-		mode, err := strconv.ParseUint(fields[0], 8, 32)
-		if err != nil {
-			return nil, err
-		}
-		size := int64(0)
-		if fields[3] != "-" {
-			size, err = strconv.ParseInt(fields[3], 10, 64)
-			if err != nil {
-				return nil, err
+		if len(record) > 0 {
+			scanned++
+			if scanned > MaxRepositoryPaths {
+				parseErr = model.Fail(3, "tree-too-large", "Repository has more than 1,000,000 tracked paths")
+				break
+			}
+			header, name, ok := strings.Cut(string(record), "\t")
+			if !ok {
+				parseErr = fmt.Errorf("invalid Git tree record")
+				break
+			}
+			if accept == nil || accept(name) {
+				fields := strings.Fields(header)
+				if len(fields) != 4 {
+					parseErr = fmt.Errorf("invalid Git tree header")
+					break
+				}
+				mode, convErr := strconv.ParseUint(fields[0], 8, 32)
+				if convErr != nil {
+					parseErr = convErr
+					break
+				}
+				size := int64(0)
+				if fields[3] != "-" {
+					size, convErr = strconv.ParseInt(fields[3], 10, 64)
+					if convErr != nil {
+						parseErr = convErr
+						break
+					}
+				}
+				result[name] = TreeEntry{uint32(mode), fields[2], size, fields[1]}
+				if accept != nil && len(result) > MaxSelectedPaths {
+					parseErr = model.Fail(3, "tree-too-large", "Selection covers more than 100,000 tracked paths")
+					break
+				}
 			}
 		}
-		result[name] = TreeEntry{uint32(mode), fields[2], size, fields[1]}
-		if len(result) > 100000 {
-			return nil, model.Fail(3, "tree-too-large", "Repository has more than 100,000 tracked paths")
+		if readErr != nil {
+			if readErr != io.EOF {
+				parseErr = readErr
+			}
+			break
 		}
+	}
+	if parseErr != nil {
+		_ = out.Close()
+		if command.Process != nil {
+			_ = command.Process.Kill()
+		}
+		_ = command.Wait()
+		if interruption.occurred() && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, parseErr
+	}
+	if waitErr := command.Wait(); waitErr != nil {
+		if interruption.occurred() && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		msg := strings.TrimSpace(diagnostics.String())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return nil, fmt.Errorf("git ls-tree: %s", msg)
 	}
 	return result, nil
 }
 
 type Reader struct {
-	command     *exec.Cmd
-	input       io.WriteCloser
-	outputPipe  io.ReadCloser
-	output      *bufio.Reader
-	diagnostics bytes.Buffer
-	closed      bool
-	failed      bool
+	command      *exec.Cmd
+	ctx          context.Context
+	interruption commandInterruption
+	fileLimit    int64
+	input        io.WriteCloser
+	outputPipe   io.ReadCloser
+	output       *bufio.Reader
+	diagnostics  bytes.Buffer
+	closed       bool
+	failed       bool
 }
 
 func (r *Repository) Reader(ctx context.Context) (*Reader, error) {
 	command := r.Command(ctx, r.Root, "cat-file", "--batch")
-	reader := &Reader{command: command}
+	limit := r.FileLimit
+	if limit == 0 {
+		limit = model.MaxFileBytes()
+	}
+	reader := &Reader{command: command, ctx: ctx, fileLimit: limit}
+	reader.interruption.observe(command)
 	var err error
 	reader.input, err = command.StdinPipe()
 	if err != nil {
@@ -274,15 +419,27 @@ func (r *Repository) Reader(ctx context.Context) (*Reader, error) {
 	}
 	out, err := command.StdoutPipe()
 	if err != nil {
+		_ = reader.input.Close()
 		return nil, err
 	}
 	reader.outputPipe = out
 	reader.output = bufio.NewReader(out)
 	command.Stderr = &limitedWriter{Writer: &reader.diagnostics, Remaining: 64 << 10}
 	if err = command.Start(); err != nil {
+		_ = reader.input.Close()
+		_ = out.Close()
 		return nil, err
 	}
 	return reader, nil
+}
+
+func (r *Reader) pipeError(err error) error {
+	if err != nil && r.interruption.occurred() {
+		if cancelled := r.ctx.Err(); cancelled != nil {
+			return cancelled
+		}
+	}
+	return err
 }
 
 // request asks Git for one object and returns its size once the header has been
@@ -295,12 +452,15 @@ func (r *Reader) request(id string) (int64, error) {
 	if r.closed || r.failed {
 		return 0, fmt.Errorf("blob reader closed or failed")
 	}
-	if _, err := fmt.Fprintln(r.input, id); err != nil {
+	if err := r.ctx.Err(); err != nil {
 		return 0, err
+	}
+	if _, err := fmt.Fprintln(r.input, id); err != nil {
+		return 0, r.pipeError(err)
 	}
 	header, err := r.output.ReadString('\n')
 	if err != nil {
-		return 0, err
+		return 0, r.pipeError(err)
 	}
 	fields := strings.Fields(header)
 	if len(fields) != 3 || fields[0] != id || fields[1] != "blob" {
@@ -310,8 +470,8 @@ func (r *Reader) request(id string) (int64, error) {
 	if err != nil || size < 0 {
 		return 0, fmt.Errorf("invalid blob size from Git")
 	}
-	if size > model.MaxFileBytes() {
-		return 0, fmt.Errorf("blob is %d bytes, over the %d MiB file limit (WORKCOPY_MAX_FILE_MIB)", size, model.MaxFileBytes()>>20)
+	if size > r.fileLimit {
+		return 0, fmt.Errorf("blob is %d bytes, over the %d MiB file limit (PARAGIT_MAX_FILE_MIB)", size, r.fileLimit>>20)
 	}
 	return size, nil
 }
@@ -320,7 +480,7 @@ func (r *Reader) request(id string) (int64, error) {
 func (r *Reader) finish() error {
 	terminator, err := r.output.ReadByte()
 	if err != nil {
-		return err
+		return r.pipeError(err)
 	}
 	if terminator != '\n' {
 		return fmt.Errorf("invalid Git batch terminator")
@@ -345,7 +505,7 @@ func (r *Reader) Read(id string) (data []byte, result error) {
 	}
 	body := make([]byte, int(size))
 	if _, err = io.ReadFull(r.output, body); err != nil {
-		return nil, err
+		return nil, r.pipeError(err)
 	}
 	if err = r.finish(); err != nil {
 		return nil, err
@@ -366,14 +526,24 @@ func (r *Reader) Stream(id string, w io.Writer) (written int64, result error) {
 	if err != nil {
 		return 0, err
 	}
-	written, err = io.CopyBuffer(w, io.LimitReader(r.output, size), make([]byte, 1<<20))
+	written, err = io.CopyBuffer(w, io.LimitReader(batchPipe{r}, size), make([]byte, 1<<20))
 	if err != nil {
 		return written, err
 	}
 	if written != size {
-		return written, io.ErrUnexpectedEOF
+		return written, r.pipeError(io.ErrUnexpectedEOF)
 	}
 	return written, r.finish()
+}
+
+type batchPipe struct{ reader *Reader }
+
+func (p batchPipe) Read(body []byte) (int, error) {
+	n, err := p.reader.output.Read(body)
+	if err != nil && err != io.EOF {
+		err = p.reader.pipeError(err)
+	}
+	return n, err
 }
 
 // HashStream returns the SHA-256 and length of a blob without keeping it.
@@ -405,17 +575,18 @@ func (r *Repository) Pin(ctx context.Context, id, commit string) error {
 	if !ValidObjectID(commit) || !model.ValidID(id) {
 		return fmt.Errorf("invalid pin identity")
 	}
-	_, err := r.Run(ctx, r.Root, nil, "update-ref", "refs/workcopy/"+id+"/"+commit, commit)
+	_, err := r.Run(ctx, r.Root, nil, "update-ref", "refs/paragit/"+id+"/"+commit, commit)
 	return err
 }
 func (r *Repository) Unpin(ctx context.Context, id string) error {
 	if !model.ValidID(id) {
 		return fmt.Errorf("invalid pin identity")
 	}
-	body, err := r.Run(ctx, r.Root, nil, "for-each-ref", "--format=%(refname) %(objectname)", "refs/workcopy/"+id+"/")
+	body, err := r.Run(ctx, r.Root, nil, "for-each-ref", "--format=%(refname) %(objectname)", "refs/paragit/"+id+"/")
 	if err != nil {
 		return err
 	}
+	var batch bytes.Buffer
 	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
 		if line == "" {
 			continue
@@ -424,9 +595,15 @@ func (r *Repository) Unpin(ctx context.Context, id string) error {
 		if len(fields) != 2 {
 			return fmt.Errorf("invalid pin record")
 		}
-		if _, err = r.Run(ctx, r.Root, nil, "update-ref", "-d", fields[0], fields[1]); err != nil {
-			return err
-		}
+		batch.WriteString("delete ")
+		batch.WriteString(fields[0])
+		batch.WriteByte(0)
+		batch.WriteString(fields[1])
+		batch.WriteByte(0)
 	}
-	return nil
+	if batch.Len() == 0 {
+		return nil
+	}
+	_, err = r.Run(ctx, r.Root, batch.Bytes(), "update-ref", "--stdin", "-z")
+	return err
 }

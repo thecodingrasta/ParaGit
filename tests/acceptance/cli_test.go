@@ -12,14 +12,14 @@ import (
 	"sync"
 	"testing"
 
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 var executable string
 
-const testOutputMarker = "Workcopy CLI acceptance test output\n"
+const testOutputMarker = "ParaGit CLI acceptance test output\n"
 
 func TestMain(tests *testing.M) {
 	restoreSettings := testutil.IsolateSettings()
@@ -29,15 +29,15 @@ func TestMain(tests *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if err = os.WriteFile(filepath.Join(directory, ".workcopy-test-owner"), []byte(testOutputMarker), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(directory, ".paragit-test-owner"), []byte(testOutputMarker), 0600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	executable = filepath.Join(directory, "workcopy")
+	executable = filepath.Join(directory, "paragit")
 	if runtime.GOOS == "windows" {
 		executable += ".exe"
 	}
-	command := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", executable, "../../cmd/workcopy")
+	command := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", executable, "../../cmd/paragit")
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err = command.Run(); err != nil {
 		if cleanupErr := removeTestOutput(directory); cleanupErr != nil {
@@ -69,7 +69,7 @@ func removeTestOutput(directory string) error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing to remove unowned CLI test output directory")
 	}
-	marker := filepath.Join(directory, ".workcopy-test-owner")
+	marker := filepath.Join(directory, ".paragit-test-owner")
 	markerInfo, err := os.Lstat(marker)
 	if err != nil || !markerInfo.Mode().IsRegular() {
 		return fmt.Errorf("refusing to remove CLI test output without its ownership marker")
@@ -95,13 +95,91 @@ func invoke(t *testing.T, directory string, expected int, arguments ...string) w
 	}
 	return result
 }
+
+func TestLaneCommandsAcceptMatchingExplicitNamesInContext(t *testing.T) {
+	r := testutil.NewRepository(t)
+	r.Write("src/nested/file.txt", "base\n")
+	r.Commit("base")
+	root := filepath.Join(r.Parent, "lanes")
+	lane := invoke(t, r.Path, 0, "create", "task", "--all", "--root", root).Workspace.Path
+	other := invoke(t, r.Path, 0, "create", "other", "--all", "--root", root).Workspace.Path
+	r.Write("src/nested/file.txt", "upstream\n")
+	r.Commit("upstream")
+	target := filepath.Join(r.Parent, "packages")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(lane, "src", "nested")
+	for _, tc := range []struct {
+		command string
+		flags   []string
+	}{
+		{"status", nil}, {"path", nil}, {"storage", nil},
+		{"sync", []string{"--dry-run"}}, {"destroy", []string{"--dry-run"}},
+		{"share", []string{"--dry-run", "--path", "packages", "--target", target, "--trust-shared", "--dependency-identity", "fixture"}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			invoke(t, r.Path, 0, append([]string{tc.command, "task", "--root", root}, tc.flags...)...)
+			invoke(t, lane, 0, append([]string{tc.command}, tc.flags...)...)
+			invoke(t, nested, 0, append([]string{tc.command}, tc.flags...)...)
+			invoke(t, nested, 0, append(append([]string{tc.command}, tc.flags...), "task")...)
+			for _, args := range [][]string{{"other"}, {"--name", "other"}} {
+				command := append(append([]string{tc.command}, tc.flags...), args...)
+				stdout, stderr, code := run(t, nested, nil, append(command, "--json")...)
+				if code != 2 || !strings.Contains(stdout, "current lane") {
+					t.Fatalf("expected a lane conflict, got %d: %s %s", code, stdout, stderr)
+				}
+			}
+			invoke(t, r.Path, 2, append([]string{tc.command}, tc.flags...)...)
+			invoke(t, nested, 2, append([]string{tc.command, "task", "surplus"}, tc.flags...)...)
+		})
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("the conflicting lane must remain untouched: %v", err)
+	}
+}
+
+func TestIncompatibleRootCoordinationRefusesMutationButAllowsDiagnostics(t *testing.T) {
+	r := testutil.NewRepository(t)
+	r.Write("README.md", "owned\n")
+	r.Commit("base")
+	root := filepath.Join(r.Parent, "lanes")
+	invoke(t, r.Path, 0, "create", "first", "--all", "--root", root, "--dry-run")
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("dry-run initialized the root: %v", err)
+	}
+	lane := invoke(t, r.Path, 0, "create", "first", "--all", "--root", root).Workspace.Path
+	marker := filepath.Join(root, ".paragit-registry", "coordination")
+	if err := os.WriteFile(marker, []byte("paragit-root/999 alternate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, lane, 0, "status")
+	doctor := invoke(t, r.Path, 0, "doctor", "--root", root)
+	if !strings.Contains(strings.Join(doctor.Warnings, "\n"), "Root coordination") {
+		t.Fatalf("doctor did not explain the coordination mismatch: %+v", doctor.Warnings)
+	}
+	for _, command := range [][]string{
+		{"create", "second", "--all", "--root", root},
+		{"destroy", "first", "--root", root},
+		{"expand", "first", "--project", ".", "--root", root},
+	} {
+		stdout, stderr, code := run(t, r.Path, nil, append(command, "--json")...)
+		if code != 3 || !strings.Contains(stdout, "incompatible-root-coordination") {
+			t.Fatalf("%v must refuse incompatible writers: %d %s %s", command, code, stdout, stderr)
+		}
+	}
+	body, err := os.ReadFile(filepath.Join(lane, "README.md"))
+	if err != nil || string(body) != "owned\n" {
+		t.Fatalf("lane contents changed after writer refusal: %q, %v", body, err)
+	}
+}
 func TestDocumentedCLIConflictReviewAndIntegration(t *testing.T) {
 	r := testutil.NewRepository(t)
 	r.Write("README.md", "Example repository\n")
 	r.Write("A/a.txt", "base\n")
 	r.Write("B/b.txt", "second\n")
 	r.Write(".gitignore", "packages/\n")
-	r.Write(".workcopy.json", `{"schemaVersion":1,"defaultProfile":"daily","discovery":{"adapters":["generic"]},"projects":[{"id":"A","path":"A"},{"id":"B","path":"B"}],"profiles":{"daily":{"projects":["A"],"dependencyClosure":"strict"}}}`)
+	r.Write(".paragit.json", `{"schemaVersion":1,"defaultProfile":"daily","discovery":{"adapters":["generic"]},"projects":[{"id":"A","path":"A"},{"id":"B","path":"B"}],"profiles":{"daily":{"projects":["A"],"dependencyClosure":"strict"}}}`)
 	r.Commit("base")
 	root := filepath.Join(r.Parent, "working lanes")
 	invoke(t, r.Path, 0, "doctor")
@@ -148,10 +226,10 @@ func TestDocumentedCLIConflictReviewAndIntegration(t *testing.T) {
 	mainBefore := r.Git("rev-parse", "HEAD")
 	committed := invoke(t, lane, 0, "merge", "--commit", "--approve", "--review", review.Review.ID, "--message", "Reviewed contribution")
 	if r.Git("rev-parse", "HEAD") != mainBefore {
-		t.Fatal("Workcopy advanced main")
+		t.Fatal("ParaGit advanced main")
 	}
 	invoke(t, lane, 3, "destroy")
-	// Integration is an explicit human Git operation, not a Workcopy side effect.
+	// Integration is an explicit human Git operation, not a ParaGit side effect.
 	r.Git("cherry-pick", committed.Review.Commit)
 	invoke(t, lane, 0, "sync")
 	invoke(t, lane, 0, "destroy")
@@ -308,10 +386,10 @@ func TestLargeMonorepoSupportsThreeIndependentAgentLanes(t *testing.T) {
 		preparedReviews = append(preparedReviews, prepared{commit: committed.Review.Commit, reviewPath: review.Review.Path})
 	}
 	if got := r.Git("rev-parse", "HEAD"); got != mainHead {
-		t.Fatalf("Workcopy advanced the source branch while preparing reviews: %s != %s", got, mainHead)
+		t.Fatalf("ParaGit advanced the source branch while preparing reviews: %s != %s", got, mainHead)
 	}
 	if got := r.Git("write-tree"); got != mainIndex {
-		t.Fatalf("Workcopy changed the source index while preparing reviews: %s != %s", got, mainIndex)
+		t.Fatalf("ParaGit changed the source index while preparing reviews: %s != %s", got, mainIndex)
 	}
 	coordinator := invoke(t, r.Path, 0, "create", "coordinator", "--root", root, "--all")
 	if coordinator.Workspace.Branch != "refs/heads/main" {
@@ -358,8 +436,8 @@ func TestLargeMonorepoSupportsThreeIndependentAgentLanes(t *testing.T) {
 
 func TestSelectedGoModuleBuildsAndTestsInsideLane(t *testing.T) {
 	r := testutil.NewRepository(t)
-	r.Write("services/api/go.mod", "module example.invalid/workcopy-lane-api\n\ngo 1.23.0\n")
-	r.Write("services/api/.gitignore", ".workcopy-build/\n")
+	r.Write("services/api/go.mod", "module example.invalid/paragit-lane-api\n\ngo 1.23.0\n")
+	r.Write("services/api/.gitignore", ".paragit-build/\n")
 	r.Write("services/api/main.go", "package main\n\nfunc add(left, right int) int { return left + right }\n\nfunc main() {}\n")
 	r.Write("services/api/main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { if add(2, 3) != 5 { t.Fatal(\"wrong sum\") } }\n")
 	r.Commit("add offline Go module")
@@ -386,7 +464,7 @@ func TestSelectedGoModuleBuildsAndTestsInsideLane(t *testing.T) {
 	}
 	runGo("test", "./...")
 
-	outputDirectory := filepath.Join(module, ".workcopy-build")
+	outputDirectory := filepath.Join(module, ".paragit-build")
 	if err := os.MkdirAll(outputDirectory, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +476,7 @@ func TestSelectedGoModuleBuildsAndTestsInsideLane(t *testing.T) {
 	if info, err := os.Stat(output); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("lane-local build output is missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(r.Path, "services", "api", ".workcopy-build")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(r.Path, "services", "api", ".paragit-build")); !os.IsNotExist(err) {
 		t.Fatalf("build output escaped the lane into the source checkout: %v", err)
 	}
 	status := invoke(t, lane, 0, "status")
@@ -433,17 +511,84 @@ func TestCLIRejectsUnknownArgumentsAndRoundTripsSpaces(t *testing.T) {
 }
 func TestHelpListsEveryDocumentedCommand(t *testing.T) {
 	help := invoke(t, t.TempDir(), 0, "help")
-	for _, command := range []string{"create", "expand", "status", "sync", "resolve", "merge", "destroy", "list", "discover", "solution", "share", "unshare", "recover", "content", "doctor", "legacy", "version"} {
-		if !strings.Contains(help.Message, "workcopy "+command) {
+	for _, command := range []string{"create", "expand", "status", "sync", "resolve", "merge", "batch-review", "batch-land", "batch-recover", "batch-prune", "destroy", "list", "discover", "solution", "share", "unshare", "recover", "content", "doctor", "legacy", "version"} {
+		if !strings.Contains(help.Message, "paragit "+command) {
 			t.Error("help missing", command)
 		}
 	}
-	createStart := strings.Index(help.Message, "workcopy create NAME")
+	createStart := strings.Index(help.Message, "paragit create NAME")
 	if createStart < 0 {
 		t.Fatal("help is missing the create usage entry")
 	}
-	createEnd := strings.Index(help.Message[createStart:], "workcopy expand")
+	createEnd := strings.Index(help.Message[createStart:], "paragit expand")
 	if createEnd < 0 || !strings.Contains(help.Message[createStart:createStart+createEnd], "--dry-run") {
 		t.Error("create help is missing the supported --dry-run option")
+	}
+}
+
+func TestLocalGitCLILifecycleAndCommitProtection(t *testing.T) {
+	r := testutil.NewRepository(t)
+	r.Write("src/app.txt", "base\n")
+	r.Commit("base")
+	root := filepath.Join(r.Parent, "lanes")
+	created := invoke(t, r.Path, 0, "create", "gitlane", "--all", "--git", "--root", root)
+	lane := created.Workspace.Path
+	gitInfo, err := os.Lstat(filepath.Join(lane, ".git"))
+	if err != nil || !gitInfo.IsDir() {
+		t.Fatalf("--git must create standalone .git directory: info=%v err=%v", gitInfo, err)
+	}
+	if remotes := gitText(t, lane, "remote"); remotes != "" {
+		t.Fatalf("--git lane must have no remotes, got %q", remotes)
+	}
+	if st := invoke(t, r.Path, 0, "status", "gitlane", "--root", root); len(st.Changes) != 0 {
+		t.Fatalf("--git baseline must be clean in status: %+v", st.Changes)
+	}
+	if err = os.WriteFile(filepath.Join(lane, "src", "app.txt"), []byte("lane commit\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	isolatedGit(t, lane, nil, "add", "src/app.txt")
+	isolatedGit(t, lane, nil, "-c", "user.name=Lane", "-c", "user.email=lane@example.invalid", "commit", "-m", "local work")
+	out, _, code := run(t, r.Path, nil, "destroy", "gitlane", "--root", root, "--json")
+	if errCode, _ := errorOf(t, out); code != 3 || errCode != "unexported-local-commits" {
+		t.Fatalf("expected exit 3 unexported-local-commits, got %d %s", code, out)
+	}
+	invoke(t, r.Path, 0, "destroy", "gitlane", "--root", root, "--force")
+}
+
+func TestLaneCommandsOutsideRepositoryInferRepoFromRootAndName(t *testing.T) {
+	r := testutil.NewRepository(t)
+	r.Write("src/file.txt", "base\n")
+	r.Commit("base")
+	otherRepo := testutil.NewRepository(t)
+	otherRepo.Write("other.txt", "x\n")
+	otherRepo.Commit("other")
+
+	root := filepath.Join(r.Parent, "lanes")
+	outside := t.TempDir()
+
+	created := invoke(t, r.Path, 0, "create", "script-lane", "--all", "--root", root)
+	gotPath := invoke(t, outside, 0, "path", "script-lane", "--root", root)
+	if gotPath.Workspace == nil || gotPath.Workspace.Path != created.Workspace.Path {
+		t.Fatalf("inferred path mismatch: %+v", gotPath)
+	}
+	st := invoke(t, outside, 0, "status", "script-lane", "--root", root)
+	if len(st.Changes) != 0 {
+		t.Fatalf("expected clean inferred status: %+v", st.Changes)
+	}
+
+	// From inside another Git repository sharing the same root, ownership-mismatch must still trigger.
+	mismatchOut, _, mismatchCode := run(t, otherRepo.Path, nil, "status", "script-lane", "--root", root, "--json")
+	if errCode, _ := errorOf(t, mismatchOut); mismatchCode != 3 || errCode != "ownership-mismatch" {
+		t.Fatalf("expected exit 3 ownership-mismatch from otherRepo, got %d %s", mismatchCode, mismatchOut)
+	}
+
+	// Simulate an externally deleted lane directory: destroy with only NAME and --root outside any repo must still infer --repo and clean up.
+	if err := os.RemoveAll(created.Workspace.Path); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, outside, 0, "destroy", "script-lane", "--root", root)
+	listed := invoke(t, r.Path, 0, "list", "--root", root)
+	if len(listed.Workspaces) != 0 {
+		t.Fatalf("expected missing lane to be cleaned up: %+v", listed.Workspaces)
 	}
 }

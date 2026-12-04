@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"os"
 	"path/filepath"
 
-	"workcopy/internal/eol"
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/eol"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
 
 type ResolveOptions struct {
@@ -57,13 +56,13 @@ func (e *Engine) Resolve(ctx context.Context, name, relative string, options Res
 	if choices != 1 || options.ExpectedConflict == "" {
 		return report, model.Fail(2, "resolution-choice-required", "Provide --expect-conflict and exactly one of --use-local, --use-upstream, --delete or --from-file")
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
 	if !dryRun {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
@@ -84,7 +83,14 @@ func (e *Engine) Resolve(ctx context.Context, name, relative string, options Res
 	if err != nil {
 		return report, err
 	}
-	if !current.Equal(conflict.Local) && (options.ExpectedLocal == "" || options.ExpectedLocal != current.Hash) {
+	expectedToken := current.Hash
+	if !current.Exists() {
+		expectedToken = "missing"
+	}
+	if !current.Equal(conflict.Local) && (options.ExpectedLocal == "" || options.ExpectedLocal != expectedToken) {
+		if !current.Exists() {
+			return report, model.Fail(3, "local-content-changed", "Local file was removed after the conflict was recorded. Supply --expect-local missing to accept that state")
+		}
 		return report, model.Fail(3, "local-content-changed", "Local content changed after the conflict was recorded. Supply --expect-local with its current SHA-256 to accept that exact state")
 	}
 	reader, err := e.Repository.Reader(ctx)
@@ -107,21 +113,38 @@ func (e *Engine) Resolve(ctx context.Context, name, relative string, options Res
 		body = nil
 	}
 	if options.FromFile != "" {
-		if info, statErr := os.Stat(options.FromFile); statErr == nil && info.Size() > model.InlineFileBytes() {
-			return report, model.Fail(3, "resolution-file-too-large", fmt.Sprintf("%s is %d bytes. A resolution file is read into memory, so it is limited to %d MiB; for a larger file edit it in the lane and choose --use-local", options.FromFile, info.Size(), model.InlineFileBytes()>>20))
-		}
 		if options.FromLaneFile {
+			if err = fsops.ValidateSourcePath(options.FromFile); err != nil {
+				return report, err
+			}
+			info, statErr := opened.root.Lstat(options.FromFile)
+			if statErr != nil {
+				return report, statErr
+			}
+			if info.Size() > model.InlineFileBytes() {
+				return report, model.Fail(3, "resolution-file-too-large", fmt.Sprintf("%s is %d bytes. A resolution file is read into memory, so it is limited to %d MiB; for a larger file edit it in the lane and choose --use-local", options.FromFile, info.Size(), model.InlineFileBytes()>>20))
+			}
 			body, err = opened.root.ReadFile(options.FromFile)
 		} else {
 			absolute, pathErr := filepath.Abs(options.FromFile)
 			if pathErr != nil {
 				return report, pathErr
 			}
-			source, openErr := fsops.OpenRoot(filepath.Dir(absolute))
+			source, openErr := e.openFileRoot(filepath.Dir(absolute))
 			if openErr != nil {
 				return report, openErr
 			}
-			body, err = source.ReadFile(filepath.Base(absolute))
+			baseName := filepath.Base(absolute)
+			info, statErr := source.Lstat(baseName)
+			if statErr != nil {
+				source.Close()
+				return report, statErr
+			}
+			if info.Size() > model.InlineFileBytes() {
+				source.Close()
+				return report, model.Fail(3, "resolution-file-too-large", fmt.Sprintf("%s is %d bytes. A resolution file is read into memory, so it is limited to %d MiB; for a larger file edit it in the lane and choose --use-local", options.FromFile, info.Size(), model.InlineFileBytes()>>20))
+			}
+			body, err = source.ReadFile(baseName)
 			source.Close()
 		}
 		if err != nil {
@@ -130,6 +153,8 @@ func (e *Engine) Resolve(ctx context.Context, name, relative string, options Res
 		mode := uint32(0644)
 		if current.Kind == model.Regular {
 			mode = current.Mode
+		} else if conflict.Upstream.Kind == model.Regular {
+			mode = conflict.Upstream.Mode
 		}
 		// A supplied file may carry the editor's line endings; store the same
 		// normalised form Git would, and write it back in the lane's form.
@@ -154,12 +179,7 @@ func (e *Engine) Resolve(ctx context.Context, name, relative string, options Res
 		return report, nil
 	}
 	next := newGeneration(opened.snapshot)
-	accepted := conflict.Upstream
-	if accepted.Exists() && accepted.Eol == eol.Raw && current.Equal(desired) {
-		// The lane file is left as it is, so keep reading it in its own form.
-		accepted.Eol = current.Eol
-	}
-	next.Baseline.Files[relative] = accepted
+	next.Baseline.Files[relative] = conflict.Upstream
 	next.Conflicts = append(next.Conflicts[:index], next.Conflicts[index+1:]...)
 	if len(next.Conflicts) == 0 {
 		next.Manifest.SyncedCommit = next.Manifest.PendingCommit
@@ -169,7 +189,10 @@ func (e *Engine) Resolve(ctx context.Context, name, relative string, options Res
 	if err != nil {
 		return report, err
 	}
-	if !current.Equal(desired) {
+	// Explicit content choices must be checked against the desired on-disk
+	// representation, even when canonical versions compare equal.
+	explicitBody := desired.Kind == model.Regular && (options.UseUpstream || options.FromFile != "")
+	if !current.Equal(desired) || explicitBody {
 		if desired.Large() {
 			// Written straight from the Git object the conflict recorded.
 			if err = tx.AddFromObject(relative, current, desired); err != nil {
@@ -179,10 +202,10 @@ func (e *Engine) Resolve(ctx context.Context, name, relative string, options Res
 			return report, err
 		}
 	}
-	if err = tx.Prepare(); err != nil {
+	if err = tx.Prepare(ctx); err != nil {
 		return report, err
 	}
-	if err = tx.Apply(); err != nil {
+	if err = tx.Apply(ctx); err != nil {
 		return report, err
 	}
 	report.Workspace = view(next)
@@ -199,12 +222,12 @@ func (e *Engine) Content(ctx context.Context, name, token, side string, offset, 
 	if offset < 0 || limit < 1 || limit > 65536 {
 		return report, model.Fail(2, "invalid-content-range", "Offset must be nonnegative; limit must be 1-65536 bytes")
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return report, err
 	}
 	defer opened.close()
-	lock, err := e.reloadLocked(opened)
+	lock, err := e.reloadLocked(ctx, opened)
 	if err != nil {
 		return report, err
 	}

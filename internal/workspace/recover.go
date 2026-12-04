@@ -5,9 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
 
 // RecoverOptions selects optional, explicitly requested recovery behaviour.
@@ -116,7 +115,7 @@ func (e *Engine) RecoverWith(ctx context.Context, name string, options RecoverOp
 		report.Message = "Interrupted creation recovered."
 		return report, nil
 	}
-	root, err := fsops.OpenRoot(record.Path)
+	root, err := e.openFileRoot(record.Path)
 	if err != nil {
 		return report, err
 	}
@@ -167,7 +166,7 @@ func (e *Engine) RecoverWith(ctx context.Context, name string, options RecoverOp
 	} else if err != nil {
 		return report, err
 	}
-	if err = store.Recover(); err != nil {
+	if err = store.Recover(ctx); err != nil {
 		return report, fmt.Errorf("recovery preserved the lane: %w", err)
 	}
 	snapshot, err = store.Load()
@@ -193,7 +192,7 @@ func (e *Engine) abandonReview(ctx context.Context, record registration, dryRun 
 		defer registry.Close()
 		defer registryLock.Close()
 	}
-	root, err := fsops.OpenRoot(record.Path)
+	root, err := e.openFileRoot(record.Path)
 	if err != nil {
 		return report, err
 	}

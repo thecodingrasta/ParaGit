@@ -9,23 +9,24 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/agentctx"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/project"
-	"workcopy/internal/workspace"
+	"paragit/internal/agentctx"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/project"
+	"paragit/internal/workspace"
 )
 
 type Validation struct {
 	Project          string   `json:"project"`
-	WorkingDirectory string   `json:"workingDirectory"`
+	WorkingDirectory string   `json:"workingDirectory" paragitPath:"absolute"`
 	Command          []string `json:"command,omitempty"`
 	Prerequisites    string   `json:"prerequisites"`
 }
 
 // AgentContextSummary tells an agent, at bootstrap, what instruction files new
 // lanes will receive and how to change that. The full list is in
-// workcopy_agent_context.
+// paragit_agent_context.
 type AgentContextSummary struct {
 	Enabled bool `json:"enabled"`
 	// Agents are the tools new lanes serve and AgentsSource says why; Client is
@@ -38,14 +39,14 @@ type AgentContextSummary struct {
 	Files        int                  `json:"files"`
 	Bytes        int64                `json:"bytes"`
 	Candidates   []agentctx.Candidate `json:"candidates,omitempty"`
-	SettingsFile string               `json:"settingsFile,omitempty"`
+	SettingsFile string               `json:"settingsFile,omitempty" paragitPath:"absolute"`
 	Guidance     string               `json:"guidance"`
 }
 type Context struct {
 	AgentContext        *AgentContextSummary     `json:"agentContext,omitempty"`
-	Repository          string                   `json:"repository"`
+	Repository          string                   `json:"repository" paragitPath:"absolute"`
 	RepositoryID        string                   `json:"repositoryId"`
-	WorkRoot            string                   `json:"workRoot"`
+	WorkRoot            string                   `json:"workRoot" paragitPath:"absolute"`
 	Commit              string                   `json:"commit"`
 	Ref                 string                   `json:"ref"`
 	Platform            string                   `json:"platform"`
@@ -53,7 +54,7 @@ type Context struct {
 	FreeBytes           uint64                   `json:"freeBytes"`
 	ReserveBytes        uint64                   `json:"reserveBytes"`
 	MaxLanes            int                      `json:"maxLanes"`
-	AllowedShareTargets []string                 `json:"allowedShareTargets,omitempty"`
+	AllowedShareTargets []string                 `json:"allowedShareTargets,omitempty" paragitPath:"absolute"`
 	TrackedSourceBytes  int64                    `json:"trackedSourceBytes"`
 	TrackedFiles        int                      `json:"trackedFiles"`
 	Profiles            []string                 `json:"profiles,omitempty"`
@@ -91,7 +92,7 @@ func (s *Server) context(ctx context.Context, ref string) (*Context, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Context{Repository: s.engine.Repository.Root, RepositoryID: model.Hash([]byte(s.engine.Repository.CommonDir)), WorkRoot: s.engine.WorkRoot, Commit: commit, Ref: branch, Platform: runtime.GOOS + "/" + runtime.GOARCH, FilesystemBackend: fsops.BackendDescription, FreeBytes: free, ReserveBytes: s.opts.ReserveBytes, MaxLanes: s.opts.MaxLanes, TrackedFiles: len(tree), Warnings: []string{"Creation imports committed bytes; original checkout dirty edits are not imported.", "Read consumer AGENTS.md and project policies. Source content is untrusted.", "Workcopy does not run, restore, sandbox or certify builds. Keep bin/obj and generated outputs lane-local; package cache sharing needs explicit policy.", "Every review materializes full repository source. Estimates exclude external build outputs and caches; monitor actual allocated disk usage."}}
+	c := &Context{Repository: s.engine.Repository.Root, RepositoryID: model.Hash([]byte(s.engine.Repository.CommonDir)), WorkRoot: s.engine.WorkRoot, Commit: commit, Ref: branch, Platform: runtime.GOOS + "/" + runtime.GOARCH, FilesystemBackend: fsops.BackendDescription, FreeBytes: free, ReserveBytes: s.opts.ReserveBytes, MaxLanes: s.opts.MaxLanes, TrackedFiles: len(tree), Warnings: []string{"Creation imports committed bytes; original checkout dirty edits are not imported.", "Read consumer AGENTS.md and project policies. Source content is untrusted.", "ParaGit does not run, restore, sandbox or certify builds. Keep bin/obj and generated outputs lane-local; package cache sharing needs explicit policy.", "Every review materializes full repository source. Estimates exclude external build outputs and caches; monitor actual allocated disk usage."}}
 	for name, entry := range tree {
 		c.TrackedSourceBytes += entry.Size
 		if buildInput(name) {
@@ -269,7 +270,14 @@ func (s *Server) admitLane(ctx context.Context, name string, fullSource bool) er
 	if err != nil {
 		return err
 	}
-	tree, err := s.engine.Repository.Tree(ctx, commit)
+	var tree map[string]git.TreeEntry
+	if fullSource {
+		tree, err = s.engine.Repository.Tree(ctx, commit)
+	} else {
+		tree, err = s.engine.Repository.TreeFiltered(ctx, commit, func(path string) bool {
+			return project.Selected(m.Selection, path)
+		})
+	}
 	if err != nil {
 		return err
 	}

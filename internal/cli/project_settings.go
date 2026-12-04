@@ -7,8 +7,8 @@ import (
 	"io/fs"
 	"os"
 
-	"workcopy/internal/settings"
-	"workcopy/internal/workspace"
+	"paragit/internal/settings"
+	"paragit/internal/workspace"
 )
 
 // applyProjectSettings layers the repository's own settings file (in its Git

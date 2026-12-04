@@ -3,12 +3,14 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
 )
 
 func TestBatchRefTransactionRejectsSameBaseBranchSwitch(t *testing.T) {
@@ -138,7 +140,7 @@ func TestBatchAdmissionRejectsTargetThatAdvancesBeforeAllocation(t *testing.T) {
 	if admissions != 1 || !errors.As(err, &failure) || failure.Code != "batch-target-changed" || report.Batch != nil {
 		t.Fatalf("unadmitted review: %+v, admissions=%d, err=%v", report, admissions, err)
 	}
-	for _, dir := range []string{".workcopy-reviews", ".workcopy-batches"} {
+	for _, dir := range []string{".paragit-reviews", ".paragit-batches"} {
 		if _, statErr := os.Stat(filepath.Join(engine.WorkRoot, dir)); !os.IsNotExist(statErr) {
 			t.Fatalf("review created before admission was valid: %s: %v", dir, statErr)
 		}
@@ -218,6 +220,9 @@ func TestWorktreeFreeBatchReviewAndLand(t *testing.T) {
 	}
 	if afterWorktrees := r.Git("worktree", "list", "--porcelain"); afterWorktrees != beforeWorktrees {
 		t.Fatalf("default batch review created a git worktree:\n%s", afterWorktrees)
+	}
+	if got := r.Git("rev-parse", "refs/paragit/"+prepared.Batch.ID+"/"+prepared.Batch.Commit); got != prepared.Batch.Commit {
+		t.Fatalf("worktree-free batch commit is not retained: %q", got)
 	}
 	if _, err := engine.LandBatch(ctx, prepared.Batch.ID, true, false); err != nil {
 		t.Fatalf("land worktree-free batch: %v", err)
@@ -301,5 +306,67 @@ func TestBatchRecoveryDoesNotReplayCheckoutMutation(t *testing.T) {
 	recovered, err := engine.RecoverBatch(ctx, receipt.ID)
 	if err != nil || recovered.Batch == nil || recovered.Batch.State != "landed" {
 		t.Fatal(recovered, err)
+	}
+}
+
+func TestBatchHonorsGitAttributesEOLAndModeOnlyBinaryMerge(t *testing.T) {
+	r := testutil.NewRepository(t)
+	r.Write(".gitattributes", "*.txt text eol=crlf\nasset.bin -text\n")
+	// Deliberately commit CRLF bytes under text eol=crlf so target tree blob has CRLF,
+	// while lanes normalize text to LF baseline.
+	r.Write("clean.txt", "alpha\r\nbeta\r\n")
+	r.Write("overlap.txt", "line1\r\nline2\r\n")
+	r.Write("asset.bin", "\x00bin-v1\n")
+	r.Commit("attrs and binary")
+
+	engine, err := New(t.Context(), r.Path, filepath.Join(r.Parent, "lanes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := engine.Create(t.Context(), "l2", CreateOptions{AllowTempRoot: true, All: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Advance target branch with a mode-only chmod +x on asset.bin (same blob OID!).
+	if err = os.Chmod(filepath.Join(r.Path, "asset.bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	r.Git("update-index", "--add", "--chmod=+x", "asset.bin")
+	r.Commit("chmod binary")
+
+	l1, err := engine.Create(t.Context(), "l1", CreateOptions{AllowTempRoot: true, All: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(l1.Workspace.Path, "overlap.txt"), []byte("lane1\r\nline2\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(l2.Workspace.Path, "overlap.txt"), []byte("lane2\r\nline2\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(l2.Workspace.Path, "asset.bin"), []byte("\x00bin-v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	first, err := engine.PrepareBatchWithOptions(t.Context(), []string{"l1", "l2"}, "main", nil, false, false, nil)
+	if first.BatchConflict == nil || first.BatchConflict.Path != "overlap.txt" {
+		t.Fatalf("expected conflict on overlap.txt only, got: %+v err=%v", first.BatchConflict, err)
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte("resolved1\r\nline2\r\n"))
+	resolutions := []BatchResolution{{
+		Token:   first.BatchConflict.Token,
+		Choice:  "file",
+		Content: &encoded,
+	}}
+	prepared, err := engine.PrepareBatchWithOptions(t.Context(), []string{"l1", "l2"}, "main", resolutions, false, false, nil)
+	if err != nil || prepared.Batch == nil {
+		t.Fatalf("batch with CRLF file resolution failed: %+v %v", prepared, err)
+	}
+	blob, err := engine.Repository.Run(t.Context(), r.Path, nil, "cat-file", "blob", prepared.Batch.Commit+":overlap.txt")
+	if err != nil || string(blob) != "resolved1\nline2\n" {
+		t.Fatalf("batch blob should be LF-normalized, got %q (%v)", blob, err)
+	}
+	lsTree, err := engine.Repository.Run(t.Context(), r.Path, nil, "ls-tree", prepared.Batch.Commit, "asset.bin")
+	if err != nil || !bytes.HasPrefix(lsTree, []byte("100755 ")) {
+		t.Fatalf("expected 100755 on merged binary, got %q (%v)", lsTree, err)
 	}
 }

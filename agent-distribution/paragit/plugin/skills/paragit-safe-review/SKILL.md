@@ -25,11 +25,11 @@ The goal is an accurate human handoff. A single-lane review is separate and unst
 
 ## Prepare the human handoff
 
-1. Call `paragit_review` with `dryRun: true` and inspect effects/storage warnings.
+1. Call `paragit_review` with `dryRun: true` and inspect effects/storage warnings (reviews are worktree-free by default; pass `worktree: true` only when an on-disk review checkout is needed).
 2. If the user requested review preparation and the preview is appropriate, apply with `dryRun: false`.
-3. Report the review path and receipt, changed paths, validation evidence, unresolved conflicts, and any blockers. Tell the human to inspect the separate diff and decide whether/how to integrate.
+3. Report the receipt (and review path if `worktree: true` was used), changed paths, validation evidence, unresolved conflicts, and any blockers. Tell the human to inspect the separate diff and decide whether/how to integrate.
 
-For a batch, call `paragit_batch_review` with the ordered `names`, local `branch`, and `dryRun`. Resolve conflicts with current tokens, then validate and present the base-to-candidate diff and batch ID. After explicit approval of that ID, pass the returned `batchLandArgs` and then `--approve` as separate arguments to the authorized local ParaGit executable. The equivalent is `paragit batch-land BATCH-ID --repo REPO --root ROOT --approve`, using the exact returned `scope.repo` and `scope.root`. Use the same scope with `paragit batch-recover BATCH-ID --repo REPO --root ROOT` if recovery is needed.
+For a batch, call `paragit_batch_review` with the ordered `names`, local `branch`, and `dryRun` (add `worktree: true` only when an on-disk review directory is required). Resolve conflicts with current tokens, then validate and present the base-to-candidate diff and batch ID. After explicit approval of that ID, pass the returned `batchLandArgs` and then `--approve` as separate arguments to the authorized local ParaGit executable. The equivalent is `paragit batch-land BATCH-ID --repo REPO --root ROOT --approve`, using the exact returned `scope.repo` and `scope.root`. Use the same scope with `paragit batch-recover BATCH-ID --repo REPO --root ROOT` if recovery is needed, and `paragit batch-prune --all --repo REPO --root ROOT` afterward to clean up landed receipts and pins.
 
 Never call commit, push, Git checkout/reset, or any main-branch integration command from a lane. The MCP server does not expose a force-discard option. Do not bypass a guard by switching to the original checkout or editing ParaGit metadata.
 

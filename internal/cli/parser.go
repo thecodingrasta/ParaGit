@@ -69,7 +69,7 @@ func parse(input []string) (arguments, error) {
 			if value == "" {
 				return result, fmt.Errorf("--%s requires a nonempty value", key)
 			}
-			if key != "project" && key != "share" && len(result.values[key]) > 0 {
+			if key != "project" && key != "share" && key != "agent" && len(result.values[key]) > 0 {
 				return result, fmt.Errorf("--%s was specified twice", key)
 			}
 			result.values[key] = append(result.values[key], value)

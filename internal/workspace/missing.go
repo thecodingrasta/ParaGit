@@ -11,12 +11,11 @@ import (
 	"sort"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/state"
+	"paragit/internal/model"
+	"paragit/internal/state"
 )
 
-// A lane directory deleted outside Workcopy leaves a registration, Git pins and
+// A lane directory deleted outside ParaGit leaves a registration, Git pins and
 // possibly review worktrees behind. The helpers here recognise that state
 // ("registered but absent") so every lane command can report it as one named
 // condition and destroy can clear it without touching anything else.
@@ -35,7 +34,7 @@ func (e *Engine) registrationFile(name string) string {
 
 func (e *Engine) missingFailure(record registration) error {
 	failure := model.Fail(3, "workspace-missing", fmt.Sprintf("Lane %q is registered but its directory no longer exists: %s (registration: %s)", record.Name, record.Path, e.registrationFile(record.Name))).(*model.Failure)
-	failure.Suggestion = fmt.Sprintf("Run `workcopy destroy %s` to clear the registration. Review worktrees and shared dependency targets are not deleted.", record.Name)
+	failure.Suggestion = fmt.Sprintf("Run `paragit destroy %s` to clear the registration. Review worktrees and shared dependency targets are not deleted.", record.Name)
 	return failure
 }
 
@@ -62,7 +61,7 @@ func (e *Engine) registeredBranch(record registration) string {
 	if record.Phase != "ready" {
 		return ""
 	}
-	root, err := fsops.OpenRoot(record.Path)
+	root, err := e.openFileRoot(record.Path)
 	if err != nil {
 		return ""
 	}
@@ -129,7 +128,7 @@ func (e *Engine) registeredWorktrees(ctx context.Context) map[string]bool {
 // retainedReviews lists review worktrees that belonged to the lane. They are
 // never deleted: they may hold the only copy of work the lane produced.
 func (e *Engine) retainedReviews(ctx context.Context, lane string) ([]orphanReview, error) {
-	directory := filepath.Join(e.WorkRoot, ".workcopy-reviews")
+	directory := filepath.Join(e.WorkRoot, ".paragit-reviews")
 	entries, err := os.ReadDir(directory)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -151,7 +150,7 @@ func (e *Engine) retainedReviews(ctx context.Context, lane string) ([]orphanRevi
 	return reviews, nil
 }
 
-// adviseRetainedReviews tells the user exactly how to remove what Workcopy
+// adviseRetainedReviews tells the user exactly how to remove what ParaGit
 // intentionally left behind. The commands are display only.
 func (e *Engine) adviseRetainedReviews(report *Report, reviews []orphanReview) {
 	for _, review := range reviews {
@@ -168,7 +167,7 @@ func (e *Engine) destroyMissing(ctx context.Context, record registration, dryRun
 	report.Workspace = &WorkspaceView{ID: record.ID, Name: record.Name, Path: record.Path, Branch: e.registeredBranch(record), Phase: "missing"}
 	report.Plan = &Plan{Action: "clear-missing-lane", Files: []string{record.Name}, Effects: []string{
 		"Remove the registration " + e.registrationFile(record.Name),
-		"Remove Workcopy's refs/workcopy pins for this lane",
+		"Remove ParaGit's refs/paragit pins for this lane",
 		"Delete nothing inside or outside the lane; review worktrees and shared dependency targets are kept",
 	}}
 	reviews, err := e.retainedReviews(ctx, record.Name)
@@ -200,7 +199,7 @@ func (e *Engine) destroyMissing(ctx context.Context, record registration, dryRun
 	} else if !gone {
 		return report, model.Fail(3, "registration-changed", "The lane directory reappeared; nothing was removed")
 	}
-	if _, statErr := os.Lstat(filepath.Join(e.WorkRoot, ".workcopy-trash-"+fresh.ID)); statErr == nil {
+	if _, statErr := os.Lstat(filepath.Join(e.WorkRoot, ".paragit-trash-"+fresh.ID)); statErr == nil {
 		return report, model.Fail(3, "deletion-path-collision", "A quarantine directory exists for this lane; nothing was removed")
 	} else if !os.IsNotExist(statErr) {
 		return report, statErr
@@ -212,12 +211,12 @@ func (e *Engine) destroyMissing(ctx context.Context, record registration, dryRun
 		return report, err
 	}
 	report.Workspace.Phase = "cleared"
-	report.Message = "Missing lane cleared: registration and Workcopy pins removed. Nothing else was deleted."
+	report.Message = "Missing lane cleared: registration and ParaGit pins removed. Nothing else was deleted."
 	return report, nil
 }
 
 // shellQuote renders a path for a command the user will paste. It is display
-// only: Workcopy never executes these strings.
+// only: ParaGit never executes these strings.
 func shellQuote(path string) string {
 	if runtime.GOOS == "windows" {
 		return `"` + path + `"`

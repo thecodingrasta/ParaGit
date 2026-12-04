@@ -10,11 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
-	"workcopy/internal/model"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
 )
 
 type BatchReview struct {
@@ -23,21 +24,22 @@ type BatchReview struct {
 	Target   string   `json:"target"`
 	Base     string   `json:"base"`
 	Commit   string   `json:"commit,omitempty"`
-	Path     string   `json:"path,omitempty"`
+	Path     string   `json:"path,omitempty" paragitPath:"absolute"`
 	Worktree bool     `json:"worktree,omitempty"`
 	State    string   `json:"state"`
 }
 
 type batchReceipt struct {
 	BatchReview
-	Repository string       `json:"repository"`
-	Checkout   string       `json:"checkout"`
-	Inputs     []batchInput `json:"inputs"`
+	OwnedWrites bool         `json:"ownedWrites,omitempty"`
+	Repository  string       `json:"repository"`
+	Checkout    string       `json:"checkout"`
+	Inputs      []batchInput `json:"inputs"`
 }
 
-func batchPath(id string) string { return ".workcopy-batches/" + id + ".json" }
+func batchPath(id string) string { return ".paragit-batches/" + id + ".json" }
 
-func (e *Engine) batchInputs(names []string) ([]*lane, func(), error) {
+func (e *Engine) batchInputs(ctx context.Context, names []string) ([]*lane, func(), error) {
 	if len(names) == 0 || len(names) > 100 {
 		return nil, nil, model.Fail(2, "invalid-batch-selection", "Select between 1 and 100 lane names")
 	}
@@ -56,13 +58,13 @@ func (e *Engine) batchInputs(names []string) ([]*lane, func(), error) {
 			return nil, nil, model.Fail(2, "duplicate-batch-lane", "Lane appears more than once: "+name)
 		}
 		seen[key] = true
-		item, err := e.openLane(name)
+		item, err := e.openLane(ctx, name)
 		if err != nil {
 			closeInputs()
 			return nil, nil, err
 		}
 		cleanup = append(cleanup, item.close)
-		lock, err := e.reloadLocked(item)
+		lock, err := e.reloadLocked(ctx, item)
 		if err != nil {
 			closeInputs()
 			return nil, nil, err
@@ -116,7 +118,11 @@ func (e *Engine) PrepareBatchWithOptions(ctx context.Context, names []string, ta
 	if err != nil {
 		return report, err
 	}
-	files, err := validateTree(entries, model.Selection{All: true}, false)
+	maxBatchPaths := 0
+	if worktree {
+		maxBatchPaths = git.MaxSelectedPaths
+	}
+	files, err := e.validateTreeWithLimit(entries, model.Selection{All: true}, false, maxBatchPaths)
 	if err != nil {
 		return report, err
 	}
@@ -155,7 +161,7 @@ func (e *Engine) PrepareBatchWithOptions(ctx context.Context, names []string, ta
 			if status.ExitCode == 1 {
 				return report, model.Fail(1, "batch-lane-conflicts", "Resolve recorded conflicts in lane "+name+" before preparing the batch")
 			}
-			laneRoot, openErr := fsops.OpenRoot(status.Workspace.Path)
+			laneRoot, openErr := e.openFileRoot(status.Workspace.Path)
 			if openErr != nil {
 				return report, openErr
 			}
@@ -181,7 +187,7 @@ func (e *Engine) PrepareBatchWithOptions(ctx context.Context, names []string, ta
 	}
 	defer root.Close()
 	defer registry.Close()
-	opened, closeInputs, err := e.batchInputs(names)
+	opened, closeInputs, err := e.batchInputs(ctx, names)
 	if err != nil {
 		return report, err
 	}
@@ -213,12 +219,16 @@ func (e *Engine) PrepareBatchWithOptions(ctx context.Context, names []string, ta
 	if current != base {
 		return report, model.Fail(3, "batch-target-changed", "The target advanced during batch planning. Prepare again against the new target.")
 	}
+	plan, err := e.checkoutPlan(ctx, base, files)
+	if err != nil {
+		return report, err
+	}
 	reader, err := e.Repository.Reader(ctx)
 	if err != nil {
 		return report, err
 	}
 	defer reader.Close()
-	tree := batchTree{target: entries, tree: maps.Clone(entries), reader: reader, base: base, resolutions: choices}
+	tree := batchTree{target: entries, tree: maps.Clone(entries), reader: reader, base: base, plan: plan, resolutions: choices}
 	for i, item := range opened {
 		delta := deltas[i]
 		for _, edit := range delta {
@@ -237,7 +247,7 @@ func (e *Engine) PrepareBatchWithOptions(ctx context.Context, names []string, ta
 	if err = tree.verifyShape(); err != nil {
 		return report, err
 	}
-	files, err = validateTree(tree.tree, model.Selection{All: true}, false)
+	files, err = e.validateTreeWithLimit(tree.tree, model.Selection{All: true}, false, maxBatchPaths)
 	if err != nil {
 		return report, err
 	}
@@ -254,13 +264,16 @@ func (e *Engine) PrepareBatchWithOptions(ctx context.Context, names []string, ta
 	if err != nil {
 		return report, err
 	}
+	if err = e.Repository.Pin(ctx, id, commit); err != nil {
+		return report, fmt.Errorf("retain the combined review commit: %w", err)
+	}
 	review := BatchReview{ID: id, Lanes: names, Target: ref, Base: base, Commit: commit, Worktree: worktree, State: "preparing"}
 	if worktree {
-		review.Path = filepath.Join(e.WorkRoot, ".workcopy-reviews", "batch-"+id)
+		review.Path = filepath.Join(e.WorkRoot, ".paragit-reviews", "batch-"+id)
 	}
-	receipt := batchReceipt{BatchReview: review, Repository: e.Repository.CommonDir, Checkout: e.Repository.Root, Inputs: inputs}
+	receipt := batchReceipt{BatchReview: review, OwnedWrites: worktree, Repository: e.Repository.CommonDir, Checkout: e.Repository.Root, Inputs: inputs}
 	if worktree {
-		if err = root.MkdirAll(".workcopy-reviews", 0700); err != nil {
+		if err = root.MkdirAll(".paragit-reviews", 0700); err != nil {
 			return report, err
 		}
 		if err = noGitAncestor(filepath.Dir(review.Path)); err != nil {
@@ -282,6 +295,9 @@ func (e *Engine) PrepareBatchWithOptions(ctx context.Context, names []string, ta
 	report.NextCommands = []string{fmt.Sprintf("git -C %s diff %s %s", shellQuote(e.Repository.Root), base, commit)}
 	if worktree {
 		report.Message = "Combined review worktree prepared. Inspect the base-to-candidate diff and validate before approval."
+		if warning := e.reviewPathWarning(ctx, receipt.Path, files); warning != "" {
+			report.Warnings = append(report.Warnings, warning)
+		}
 	} else {
 		report.Message = "Combined review prepared without a worktree. Inspect the base-to-candidate diff before approving batch-land."
 	}
@@ -292,7 +308,7 @@ func (e *Engine) writeBatchCommit(ctx context.Context, base string, edits []byte
 	if err := e.requireGitIdentity(ctx, e.Repository.Root); err != nil {
 		return "", err
 	}
-	dir, err := os.MkdirTemp("", "workcopy-batch-index-")
+	dir, err := os.MkdirTemp("", "paragit-batch-index-")
 	if err != nil {
 		return "", err
 	}
@@ -313,7 +329,7 @@ func (e *Engine) writeBatchCommit(ctx context.Context, base string, edits []byte
 	if !git.ValidObjectID(treeID) {
 		return "", fmt.Errorf("invalid batch tree ID")
 	}
-	message := []byte("Integrate reviewed Workcopy lanes\n\nLanes: " + strings.Join(names, ", ") + "\n")
+	message := []byte("Integrate reviewed ParaGit lanes\n\nLanes: " + strings.Join(names, ", ") + "\n")
 	body, err := repo.Run(ctx, repo.Root, message, "commit-tree", treeID, "-p", base)
 	if err != nil {
 		return "", err
@@ -352,7 +368,10 @@ func (e *Engine) finishBatchReview(ctx context.Context, receipt batchReceipt, re
 	if err != nil {
 		return err
 	}
-	if _, err = os.Lstat(receipt.Path); os.IsNotExist(err) {
+	inventory.ID, inventory.OwnedWrites = receipt.ID, receipt.OwnedWrites
+	_, err = os.Lstat(receipt.Path)
+	resuming := err == nil
+	if os.IsNotExist(err) {
 		_, err = e.Repository.Run(ctx, e.Repository.Root, nil, "worktree", "add", "--detach", "--no-checkout", receipt.Path, receipt.Commit)
 	}
 	if err != nil {
@@ -361,12 +380,17 @@ func (e *Engine) finishBatchReview(ctx context.Context, receipt batchReceipt, re
 	if err = e.verifyReviewGit(ctx, inventory, receipt.Commit); err != nil {
 		return err
 	}
-	root, err := fsops.OpenRoot(receipt.Path)
+	root, err := e.openFileRoot(receipt.Path)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	present, err := reviewFilesOnDisk(root, inventory, "Unexpected file in interrupted batch review: ")
+	if receipt.OwnedWrites && resuming {
+		if err = removeReviewTemps(ctx, root, inventory); err != nil {
+			return err
+		}
+	}
+	present, err := reviewFilesOnDisk(ctx, root, inventory, "Unexpected file in interrupted batch review: ")
 	if err != nil {
 		return err
 	}
@@ -390,7 +414,7 @@ func (e *Engine) finishBatchReview(ctx context.Context, receipt batchReceipt, re
 	if err = e.materializeReview(ctx, root, reader, nil, inventory, missing); err != nil {
 		return err
 	}
-	if err = e.verifyReviewFiles(inventory, respect); err != nil {
+	if err = e.verifyReviewFiles(ctx, inventory, respect); err != nil {
 		return err
 	}
 	if err = e.verifyBatchIndex(ctx, receipt, true); err != nil {
@@ -441,7 +465,7 @@ func saveBatch(root *fsops.Root, receipt batchReceipt) error {
 	if err != nil {
 		return err
 	}
-	if err = root.MkdirAll(".workcopy-batches", 0700); err != nil {
+	if err = root.MkdirAll(".paragit-batches", 0700); err != nil {
 		return err
 	}
 	return root.WriteAtomic(batchPath(receipt.ID), body, 0600)
@@ -460,7 +484,7 @@ func (e *Engine) loadBatch(root *fsops.Root, id string) (batchReceipt, error) {
 		return receipt, err
 	}
 	if receipt.ID != id || receipt.Repository != e.Repository.CommonDir || receipt.Checkout != e.Repository.Root ||
-		(receipt.Path != "" && receipt.Path != filepath.Join(e.WorkRoot, ".workcopy-reviews", "batch-"+id)) ||
+		(receipt.Path != "" && receipt.Path != filepath.Join(e.WorkRoot, ".paragit-reviews", "batch-"+id)) ||
 		(receipt.Worktree && receipt.Path == "") ||
 		!strings.HasPrefix(receipt.Target, "refs/heads/") || !git.ValidObjectID(receipt.Base) || !git.ValidObjectID(receipt.Commit) ||
 		len(receipt.Lanes) == 0 || len(receipt.Lanes) != len(receipt.Inputs) {
@@ -506,7 +530,7 @@ func (e *Engine) RecoverBatch(ctx context.Context, id string) (Report, error) {
 			if treeErr != nil {
 				return report, treeErr
 			}
-			names, treeErr := validateTree(tree, model.Selection{All: true}, false)
+			names, treeErr := e.validateTree(tree, model.Selection{All: true}, false)
 			if treeErr != nil {
 				return report, treeErr
 			}
@@ -517,6 +541,9 @@ func (e *Engine) RecoverBatch(ctx context.Context, id string) (Report, error) {
 			defer reader.Close()
 			if err = e.finishBatchReview(ctx, receipt, reader, tree, names); err != nil {
 				return report, err
+			}
+			if warning := e.reviewPathWarning(ctx, receipt.Path, names); warning != "" {
+				report.Warnings = append(report.Warnings, warning)
 			}
 		}
 		receipt.State = "prepared"
@@ -534,5 +561,119 @@ func (e *Engine) RecoverBatch(ctx context.Context, id string) (Report, error) {
 		return report, err
 	}
 	report.Message = "Batch recovery completed."
+	return report, nil
+}
+
+// PruneBatches removes landed or explicitly chosen batch receipts and unpins
+// their candidate commits while retaining any review worktree still on disk.
+func (e *Engine) PruneBatches(ctx context.Context, ids []string, all, dryRun bool) (Report, error) {
+	report := Report{Command: "batch-prune"}
+	if (len(ids) == 0 && !all) || (len(ids) > 0 && all) {
+		return report, model.Fail(2, "invalid-arguments", "Specify one or more batch IDs or pass --all to prune landed batches")
+	}
+	root, registry, err := e.rootLock()
+	if err != nil {
+		return report, err
+	}
+	defer root.Close()
+	defer registry.Close()
+
+	var targetIDs []string
+	if all {
+		batchDir := filepath.Join(e.WorkRoot, ".paragit-batches")
+		entries, readErr := os.ReadDir(batchDir)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return report, readErr
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+				continue
+			}
+			id := strings.TrimSuffix(entry.Name(), ".json")
+			if !model.ValidID(id) {
+				continue
+			}
+			body, err := root.ReadFileLimit(batchPath(id), model.MaxMetadataBytes)
+			if err != nil {
+				return report, err
+			}
+			var raw batchReceipt
+			if err = model.DecodeStrict(body, &raw); err != nil {
+				return report, err
+			}
+			if raw.Repository != e.Repository.CommonDir {
+				continue
+			}
+			receipt, err := e.loadBatch(root, id)
+			if err != nil {
+				return report, err
+			}
+			if receipt.State != "landed" {
+				continue
+			}
+			if receipt.Path != "" {
+				if _, statErr := os.Lstat(receipt.Path); statErr == nil {
+					report.Warnings = append(report.Warnings, fmt.Sprintf("Skipped landed batch %s because review worktree %s still exists; remove it with git worktree remove %q first", receipt.ID, receipt.Path, receipt.Path))
+					continue
+				} else if !os.IsNotExist(statErr) {
+					return report, statErr
+				}
+			}
+			targetIDs = append(targetIDs, receipt.ID)
+		}
+		sort.Strings(targetIDs)
+	} else {
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			receipt, loadErr := e.loadBatch(root, id)
+			if loadErr != nil {
+				if os.IsNotExist(loadErr) {
+					return report, model.Fail(3, "batch-not-found", "No batch receipt found for ID "+id)
+				}
+				return report, loadErr
+			}
+			if receipt.State == "landing" {
+				return report, model.Fail(3, "batch-landing-interrupted", fmt.Sprintf("Batch %s is in an interrupted landing state; run batch-recover or inspect the target checkout before pruning", id))
+			}
+			if receipt.Path != "" {
+				if _, statErr := os.Lstat(receipt.Path); statErr == nil {
+					return report, model.Fail(3, "batch-worktree-present", fmt.Sprintf("Batch %s still has review worktree %s on disk; remove it with git worktree remove %q before pruning", id, receipt.Path, receipt.Path))
+				} else if !os.IsNotExist(statErr) {
+					return report, statErr
+				}
+			}
+			targetIDs = append(targetIDs, receipt.ID)
+		}
+		sort.Strings(targetIDs)
+	}
+
+	report.Plan = &Plan{
+		Action:    "batch-prune",
+		Files:     targetIDs,
+		FileCount: len(targetIDs),
+		Effects:   []string{fmt.Sprintf("Remove %d batch receipt(s) and unpin their refs/paragit/<id>/* commits", len(targetIDs))},
+	}
+	if dryRun {
+		report.Message = "Batch prune planned; no receipts or Git refs were removed."
+		return report, nil
+	}
+	if len(targetIDs) == 0 {
+		report.ExitCode = 4
+		report.Message = "No matching batch receipts to prune."
+		return report, nil
+	}
+	for _, id := range targetIDs {
+		if err = e.Repository.Unpin(ctx, id); err != nil {
+			return report, err
+		}
+		if err = root.Remove(batchPath(id)); err != nil && !os.IsNotExist(err) {
+			return report, err
+		}
+	}
+	report.Message = fmt.Sprintf("Pruned %d batch receipt(s) and unpinned their candidate commits.", len(targetIDs))
 	return report, nil
 }

@@ -7,16 +7,29 @@ import (
 	"os"
 	"path/filepath"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/workspace"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/settings"
+	"paragit/internal/workspace"
 )
 
-func doctor(ctx context.Context, a arguments) (workspace.Report, error) {
+func doctor(ctx context.Context, a arguments, resolved *settings.Resolved) (workspace.Report, error) {
 	if len(a.positionals) != 0 {
 		return workspace.Report{Command: "doctor"}, usage(fmt.Errorf("doctor takes no positional arguments"))
 	}
-	return workspace.Doctor(ctx, Version, a.value("repo"), a.value("root"))
+	found, err := locateTarget(a, resolved)
+	if err != nil {
+		return workspace.Report{Command: "doctor"}, err
+	}
+	root := found.root
+	if engine, openErr := workspace.New(ctx, found.repository, root); openErr == nil {
+		_, engine, err = applyProjectSettings(ctx, a, resolved, found, engine)
+		if err != nil {
+			return workspace.Report{Command: "doctor"}, err
+		}
+		root = engine.WorkRoot
+	}
+	return workspace.Doctor(ctx, Version, found.repository, root)
 }
 func inspectLegacy(a arguments) (workspace.Report, error) {
 	report := workspace.Report{Command: "legacy"}
@@ -39,7 +52,7 @@ func inspectLegacy(a arguments) (workspace.Report, error) {
 		ValidJSON bool   `json:"validJson"`
 	}
 	found := []inspected{}
-	for _, name := range []string{".workcopy/manifest.json", ".workcopy/baseline.json", ".workcopy/config.json", ".workcopy.json"} {
+	for _, name := range []string{".paragit/manifest.json", ".paragit/baseline.json", ".paragit/config.json", ".paragit.json"} {
 		data, readErr := root.ReadFileLimit(name, 1024*1024)
 		if os.IsNotExist(readErr) {
 			continue
@@ -50,7 +63,7 @@ func inspectLegacy(a arguments) (workspace.Report, error) {
 		found = append(found, inspected{Path: name, Bytes: len(data), SHA256: model.Hash(data), ValidJSON: json.Valid(data)})
 	}
 	if len(found) == 0 {
-		return report, model.Fail(3, "legacy-metadata-not-found", "No recognized Workcopy metadata files were found; nothing was changed")
+		return report, model.Fail(3, "legacy-metadata-not-found", "No recognized ParaGit metadata files were found; nothing was changed")
 	}
 	encoded, err := json.MarshalIndent(found, "", "  ")
 	if err != nil {

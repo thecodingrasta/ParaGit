@@ -8,10 +8,10 @@ import (
 	"runtime"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/settings"
-	"workcopy/internal/workspace"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/settings"
+	"paragit/internal/workspace"
 )
 
 func directoryScope(ctx context.Context, directory string, scope Scope) (Scope, error) {
@@ -62,7 +62,7 @@ func (s *Server) selectScope(ctx context.Context, scope Scope, optional bool) (*
 		if optional && scope.Root == "" {
 			return s, nil
 		}
-		return nil, model.Fail(2, "repository-required", "Pass repo as the absolute checkout path to workcopy_bootstrap, then retain the returned repo/root scope for lane calls")
+		return nil, model.Fail(2, "repository-required", "Pass repo as the absolute checkout path to paragit_bootstrap, then retain the returned repo/root scope for lane calls")
 	}
 	if !filepath.IsAbs(repo) || (scope.Root != "" && !filepath.IsAbs(scope.Root)) {
 		return nil, model.Fail(2, "absolute-scope-required", "repo and root must be absolute local paths")
@@ -109,7 +109,7 @@ func (s *Server) selectScope(ctx context.Context, scope Scope, optional bool) (*
 			}
 		}
 	}
-	engine.Settings = project
+	engine.SetSettings(project)
 	selected := &Server{engine: engine, opts: s.opts}
 	if sameDefault {
 		selected.configData, selected.configErr = s.configData, s.configErr
@@ -121,7 +121,7 @@ func (s *Server) selectScope(ctx context.Context, scope Scope, optional bool) (*
 
 func rootKey(root string) string {
 	root = filepath.Clean(root)
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		root = strings.ToLower(root)
 	}
 	return root

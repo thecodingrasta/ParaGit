@@ -14,12 +14,21 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 type Root struct {
-	Path    string
-	backend *nativeRoot
+	Path      string
+	backend   *nativeRoot
+	fileLimit int64
+}
+
+func (r *Root) SetMaxFileBytes(limit int64) { r.fileLimit = limit }
+func (r *Root) MaxFileBytes() int64 {
+	if r.fileLimit > 0 {
+		return r.fileLimit
+	}
+	return model.MaxFileBytes()
 }
 
 func OpenRoot(directory string) (*Root, error) {
@@ -41,6 +50,20 @@ func OpenRoot(directory string) (*Root, error) {
 	return &Root{Path: absolute, backend: b}, nil
 }
 func (r *Root) Close() error { return r.backend.close() }
+
+// SameDirectory compares the held directory identities, even if either path was renamed.
+func (r *Root) SameDirectory(other *Root) (bool, error) {
+	first, err := r.backend.lstat(".")
+	if err != nil {
+		return false, err
+	}
+	second, err := other.backend.lstat(".")
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(first, second), nil
+}
+
 func ValidateRelative(name string) error {
 	if !utf8.ValidString(name) || name == "" || name == "." || path.IsAbs(name) || strings.Contains(name, "\\") || path.Clean(name) != name {
 		return fmt.Errorf("invalid relative path %q", name)
@@ -66,11 +89,42 @@ func ValidateSourcePath(name string) error {
 		return err
 	}
 	for _, part := range strings.Split(name, "/") {
-		if strings.EqualFold(part, ".git") || strings.EqualFold(part, ".workcopy") || strings.EqualFold(part, "git~1") {
+		if strings.EqualFold(part, ".git") || strings.EqualFold(part, ".paragit") || isReservedShortName(part) {
 			return fmt.Errorf("reserved source path %q", name)
 		}
 	}
 	return nil
+}
+
+// isReservedShortName blocks Windows 8.3 short-name aliases (such as GIT~1..9,
+// GI7EBA~1, PARAGI~1) that could target .git or .paragit metadata directories.
+func isReservedShortName(part string) bool {
+	if strings.Contains(part, ".") {
+		return false
+	}
+	prefix, digits, ok := strings.Cut(strings.ToLower(part), "~")
+	if !ok || digits == "" {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	switch prefix {
+	case "git", "paragi":
+		return true
+	}
+	if len(prefix) == 6 && (strings.HasPrefix(prefix, "gi") || strings.HasPrefix(prefix, "pa")) {
+		for i := 2; i < 6; i++ {
+			c := prefix[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 func (r *Root) guard(name string, parents bool) error {
 	if err := ValidateRelative(name); err != nil {
@@ -189,17 +243,20 @@ func (r *Root) MkdirAll(name string, mode os.FileMode) error {
 	return nil
 }
 func (r *Root) WriteAtomic(name string, body []byte, mode os.FileMode) error {
+	return r.WriteAtomicWithTemp(name, body, mode, "")
+}
+
+func (r *Root) WriteAtomicWithTemp(name string, body []byte, mode os.FileMode, staging string) error {
 	if err := r.guard(name, true); err != nil {
 		return err
 	}
 	if err := r.MkdirAll(path.Dir(name), 0700); err != nil {
 		return err
 	}
-	id, err := model.ID()
+	temporary, err := r.atomicTemp(name, staging)
 	if err != nil {
 		return err
 	}
-	temporary := path.Join(path.Dir(name), TempPrefix+id)
 	file, err := r.backend.create(temporary, mode)
 	if err != nil {
 		return err
@@ -235,7 +292,7 @@ func (r *Root) WriteAtomic(name string, body []byte, mode os.FileMode) error {
 }
 
 // ExecutableBitsFaithful reports whether the filesystem stores POSIX
-// permission bits honestly, judged by a file Workcopy itself created without
+// permission bits honestly, judged by a file ParaGit itself created without
 // any execute bit (mode 0600). Some filesystems, notably WSL's drvfs/9p mounts
 // of Windows drives, FAT/exFAT and some network shares, report every file as
 // executable, which would make every file look locally modified.
@@ -282,8 +339,8 @@ func (r *Root) ProbeSymlink() error {
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return err
 	}
-	name := ".workcopy-symlink-probe-" + hex.EncodeToString(suffix[:])
-	if err := r.Symlink(name, "workcopy-probe-target", true); err != nil {
+	name := ".paragit-symlink-probe-" + hex.EncodeToString(suffix[:])
+	if err := r.Symlink(name, "paragit-probe-target", true); err != nil {
 		return err
 	}
 	return r.Remove(name)
@@ -346,6 +403,10 @@ func (r *Root) OpenLock(name string) (*os.File, error) {
 	return file, nil
 }
 func (r *Root) ReplaceSymlink(name, target string, external bool) error {
+	return r.ReplaceSymlinkWithTemp(name, target, external, "")
+}
+
+func (r *Root) ReplaceSymlinkWithTemp(name, target string, external bool, staging string) error {
 	if err := r.guard(name, true); err != nil {
 		return err
 	}
@@ -360,12 +421,11 @@ func (r *Root) ReplaceSymlink(name, target string, external bool) error {
 	if err := r.MkdirAll(path.Dir(name), 0700); err != nil {
 		return err
 	}
-	id, err := model.ID()
+	tmp, err := r.atomicTemp(name, staging)
 	if err != nil {
 		return err
 	}
-	tmp := path.Join(path.Dir(name), TempPrefix+id)
-	if err = r.backend.symlink(target, tmp); err != nil {
+	if err = r.createAtomicSymlink(target, tmp, name); err != nil {
 		return err
 	}
 	defer r.backend.remove(tmp)

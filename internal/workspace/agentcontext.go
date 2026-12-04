@@ -3,16 +3,17 @@ package workspace
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 
-	"workcopy/internal/agentctx"
-	"workcopy/internal/agents"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
-	"workcopy/internal/settings"
-	"workcopy/internal/state"
+	"paragit/internal/agentctx"
+	"paragit/internal/agents"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
+	"paragit/internal/settings"
+	"paragit/internal/state"
 )
 
 // Agent context is the set of untracked instruction files (rules, steering,
@@ -98,7 +99,7 @@ func (e *Engine) settingsFile() string {
 func (e *Engine) contextGuidance() string {
 	where := e.settingsFile()
 	if where == "" {
-		where = "the Workcopy settings file (workcopy settings --init creates it)"
+		where = "the ParaGit settings file (paragit settings --init creates it)"
 	}
 	return "Only instruction text is copied: rules, steering, prompts, skills and notes from the agent tools a lane serves, never credentials, media, archives, history or caches. " +
 		"To change it once for every lane, edit " + where + ": " + settings.Agents + "=kiro;codex chooses the tools (auto lets the MCP client decide), " +
@@ -107,10 +108,25 @@ func (e *Engine) contextGuidance() string {
 		settings.AgentContextSecrets + "=path names exact files you accept may hold credentials, " + settings.AgentContext + "=off disables the feature. Then run agent-context --refresh in a lane, or create a new lane."
 }
 
+func foldCasePath(name string) string {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
 func (l *lane) contextSet() map[string]model.ContextFile {
 	set := make(map[string]model.ContextFile, len(l.snapshot.Manifest.AgentContext))
 	for _, file := range l.snapshot.Manifest.AgentContext {
 		set[file.Path] = file
+	}
+	return set
+}
+
+func (l *lane) contextFoldedSet() map[string]model.ContextFile {
+	set := make(map[string]model.ContextFile, len(l.snapshot.Manifest.AgentContext))
+	for _, file := range l.snapshot.Manifest.AgentContext {
+		set[foldCasePath(file.Path)] = file
 	}
 	return set
 }
@@ -302,10 +318,10 @@ func (e *Engine) refreshAgentContext(ctx context.Context, opened *lane, dryRun b
 			return nil, err
 		}
 	}
-	if err = tx.Prepare(); err != nil {
+	if err = tx.Prepare(ctx); err != nil {
 		return nil, err
 	}
-	if err = tx.Apply(); err != nil {
+	if err = tx.Apply(ctx); err != nil {
 		return nil, err
 	}
 	opened.snapshot = after
@@ -341,32 +357,35 @@ func (e *Engine) AgentContextFor(ctx context.Context, name string, refresh, dryR
 		report.Message = contextSummary(report.AgentContext, "A new lane would receive")
 		return report, nil
 	}
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		report.Workspace = e.missingView(name, err)
 		return report, err
 	}
 	defer opened.close()
 	apply := refresh && !dryRun
+	beforeGen := opened.snapshot.Manifest.Generation
 	if apply {
-		lock, lockErr := e.reloadLocked(opened)
+		lock, lockErr := e.lockLaneMutation(ctx, opened)
 		if lockErr != nil {
 			return report, lockErr
 		}
 		defer lock.Close()
+		beforeGen = opened.snapshot.Manifest.Generation
 	}
 	result, err := e.refreshAgentContext(ctx, opened, !apply, agents)
 	if err != nil {
 		return report, err
 	}
 	report.Workspace = view(opened.snapshot)
+	report.Generation = opened.snapshot.Manifest.Generation
 	report.AgentContext = result
 	switch {
 	case !result.Enabled:
 		report.Message = "Agent context is switched off (" + settings.AgentContext + "=off)."
 	case refresh && !dryRun:
 		report.Message = contextOutcome(result, "Agent context refreshed")
-		if len(result.Added)+len(result.Updated)+len(result.Removed) == 0 {
+		if len(result.Added)+len(result.Updated)+len(result.Removed) == 0 && opened.snapshot.Manifest.Generation == beforeGen {
 			report.ExitCode = 4
 			report.Message = contextOutcome(result, "Agent context already up to date")
 		}
@@ -430,12 +449,12 @@ func contextOutcome(r *ContextReport, lead string) string {
 // copyInitialContext seeds a freshly created lane. Failure never fails the
 // creation: the lane is valid without it and `agent-context --refresh` retries.
 func (e *Engine) copyInitialContext(ctx context.Context, name string) (*ContextReport, string) {
-	opened, err := e.openLane(name)
+	opened, err := e.openLane(ctx, name)
 	if err != nil {
 		return nil, "agent context was not copied: " + err.Error()
 	}
 	defer opened.close()
-	lock, err := e.reloadLocked(opened)
+	lock, err := e.reloadLocked(ctx, opened)
 	if err != nil {
 		return nil, "agent context was not copied: " + err.Error()
 	}
