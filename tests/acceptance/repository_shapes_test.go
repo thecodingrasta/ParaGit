@@ -17,15 +17,15 @@ import (
 	"sync"
 	"testing"
 
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 // These tests drive the shipped executable against the repository and
 // filesystem shapes real users have: shallow clones, linked worktrees, sparse
 // checkouts, odd names, deep paths, binary content, submodules, bare and empty
 // repositories. They share one lifecycle so a single run proves several
-// properties at once: the lane mirrors the pinned commit byte for byte, Workcopy
+// properties at once: the lane mirrors the pinned commit byte for byte, ParaGit
 // never touches the main checkout, the reviewed commit contains exactly the
 // lane's changes, and nothing is left behind afterwards.
 
@@ -122,7 +122,7 @@ func honestExecutableBits(directory string) bool {
 }
 
 // assertLaneMirrorsCommit checks that the lane holds exactly the commit's
-// files and symbolic links (and nothing else but Workcopy's own metadata), with
+// files and symbolic links (and nothing else but ParaGit's own metadata), with
 // identical bytes, and that Git-only entries were not materialized.
 func assertLaneMirrorsCommit(t *testing.T, repository, commit, lane string) {
 	t.Helper()
@@ -146,7 +146,7 @@ func assertLaneMirrorsCommit(t *testing.T, repository, commit, lane string) {
 		if relative == ".git" || strings.HasPrefix(relative, ".git/") {
 			t.Errorf("lane contains Git metadata: %s", relative)
 		}
-		if relative == ".workcopy" {
+		if relative == ".paragit" {
 			return filepath.SkipDir
 		}
 		if entry.IsDir() {
@@ -320,7 +320,7 @@ func exerciseShape(t *testing.T, c shapeCase) {
 
 	// Main is exactly as the human left it.
 	if gitText(t, source, "rev-parse", "HEAD") != commit || !bytes.Equal(isolatedGit(t, source, nil, "status", "--porcelain=v1", "-z"), mainBefore) {
-		t.Fatal("Workcopy changed the main checkout")
+		t.Fatal("ParaGit changed the main checkout")
 	}
 	if body, readErr := os.ReadFile(human); readErr != nil || string(body) != "untracked human work\n" {
 		t.Fatalf("human work was disturbed: %v", readErr)
@@ -344,7 +344,7 @@ func exerciseShape(t *testing.T, c shapeCase) {
 	if len(listed.Workspaces) != 0 {
 		t.Fatalf("a destroyed lane is still registered: %+v", listed.Workspaces)
 	}
-	if pins := gitText(t, source, "for-each-ref", "refs/workcopy"); pins != "" {
+	if pins := gitText(t, source, "for-each-ref", "refs/paragit"); pins != "" {
 		t.Fatalf("destroy left pinned refs behind:\n%s", pins)
 	}
 }
@@ -477,7 +477,7 @@ func TestRepositoryShapesRoundTripThroughTheRealBinary(t *testing.T) {
 			r.Commit("base")
 			r.Git("sparse-checkout", "set", "src")
 			c := shapeFor(r)
-			c.integrate = false // Workcopy reads the commit, so the cone is irrelevant to the lane
+			c.integrate = false // ParaGit reads the commit, so the cone is irrelevant to the lane
 			return c
 		},
 		"started from a subdirectory": func(t *testing.T) shapeCase {

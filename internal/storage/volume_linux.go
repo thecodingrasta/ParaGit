@@ -52,7 +52,7 @@ func fileSystemInfo(path string) (name string, links, clone Support, basis strin
 	free, total = uint64(stat.Bavail)*uint64(stat.Bsize), uint64(stat.Blocks)*uint64(stat.Bsize)
 	known, ok := knownFileSystems[uint32(stat.Type)]
 	if !ok {
-		return "unrecognised", Unknown, Unknown, "filesystem type is not in Workcopy's table", free, total, nil
+		return "unrecognised", Unknown, Unknown, "filesystem type is not in ParaGit's table", free, total, nil
 	}
 	return known.name, known.links, known.clone, known.why, free, total, nil
 }

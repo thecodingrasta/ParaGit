@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "workcopy": {
-      "command": "C:\\tools\\workcopy.exe",
+    "paragit": {
+      "command": "C:\\tools\\paragit.exe",
       "args": ["mcp"]
     }
   }

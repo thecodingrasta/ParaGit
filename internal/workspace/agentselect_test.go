@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/agentctx"
-	"workcopy/internal/settings"
-	"workcopy/internal/testutil"
+	"paragit/internal/agentctx"
+	"paragit/internal/settings"
+	"paragit/internal/testutil"
 )
 
 // multiAgentRepository holds the untracked instruction files of several tools,
@@ -166,7 +166,7 @@ func TestLaneWithoutARecordKeepsEveryTool(t *testing.T) {
 	if _, err := e.Create(ctx, "old", CreateOptions{AllowTempRoot: true, All: true, Agents: []string{"kiro"}}, false); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := e.openLane("old")
+	opened, err := e.openLane(t.Context(), "old")
 	if err != nil {
 		t.Fatal(err)
 	}

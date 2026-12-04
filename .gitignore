@@ -3,8 +3,8 @@
 /.cache/
 *.test
 *.test.exe
-/workcopy
-/workcopy.exe
+/paragit
+/paragit.exe
 .env
 .env.*
 !.env.example

@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"workcopy/internal/agents"
-	"workcopy/internal/model"
+	"paragit/internal/agents"
+	"paragit/internal/model"
 )
 
 type clientKey struct{}

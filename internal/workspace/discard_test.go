@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 const buildOutputConfig = `{"schemaVersion":1,"discovery":{"adapters":["generic"]},"destroy":{"discard":["**/bin/**","**/obj/**",".vs/**"]}}`
@@ -18,7 +18,7 @@ func buildOutputRepository(t *testing.T, committedConfig string) *testutil.Repos
 	r.Write("src/App/Program.cs", "class P {}\n")
 	r.Write("tools/bin/run.sh", "tracked file that merely lives under a bin directory\n")
 	if committedConfig != "" {
-		r.Write(".workcopy.json", committedConfig)
+		r.Write(".paragit.json", committedConfig)
 	}
 	r.Commit("base")
 	return r

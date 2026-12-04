@@ -19,7 +19,7 @@ const (
 type Volume struct {
 	// Path is the existing directory that was inspected: the requested path, or
 	// its nearest existing ancestor.
-	Path string `json:"path"`
+	Path string `json:"path" paragitPath:"absolute"`
 	// ID is opaque. Two paths are on one volume exactly when their IDs are equal.
 	ID         string  `json:"id"`
 	FileSystem string  `json:"fileSystem"`

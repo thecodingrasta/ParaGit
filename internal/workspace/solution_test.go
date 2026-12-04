@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"paragit/internal/testutil"
 	"path/filepath"
 	"testing"
-	"workcopy/internal/testutil"
 )
 
 func TestSolutionFilterContainsOnlyMaterializedProjects(t *testing.T) {

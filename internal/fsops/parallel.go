@@ -11,7 +11,7 @@ import (
 
 // WorkersEnvironment overrides the number of concurrent file operations. Set
 // it to 1 to make bulk operations strictly sequential when diagnosing a fault.
-const WorkersEnvironment = "WORKCOPY_IO_WORKERS"
+const WorkersEnvironment = "PARAGIT_IO_WORKERS"
 
 func workerCount() int {
 	if value, err := strconv.Atoi(os.Getenv(WorkersEnvironment)); err == nil && value > 0 {

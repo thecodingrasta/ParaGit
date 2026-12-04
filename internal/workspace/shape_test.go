@@ -3,10 +3,10 @@ package workspace
 import (
 	"context"
 	"os"
+	"paragit/internal/state"
+	"paragit/internal/testutil"
 	"path/filepath"
 	"testing"
-	"workcopy/internal/state"
-	"workcopy/internal/testutil"
 )
 
 func shapeFixture(t *testing.T, folder bool) (*testutil.Repository, *Engine, string) {

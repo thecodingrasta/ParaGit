@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 func projectRepository(t *testing.T, content string) *testutil.Repository {
@@ -23,7 +23,7 @@ func projectRepository(t *testing.T, content string) *testutil.Repository {
 func TestRepositorySettingsApplyToScopedCalls(t *testing.T) {
 	mine, theirs := projectRepository(t, "mine\n"), projectRepository(t, "theirs\n")
 	// The fixture parent is canonical (macOS temp directories are symbolic links),
-	// and Workcopy reports canonical paths.
+	// and ParaGit reports canonical paths.
 	defaultLanes := filepath.Join(mine.Parent, "default-lanes")
 	session := connectServer(t, New(nil, "test", Options{Root: defaultLanes}))
 	lanes := filepath.Join(mine.Parent, "project-lanes")
@@ -31,7 +31,7 @@ func TestRepositorySettingsApplyToScopedCalls(t *testing.T) {
 	if err := os.WriteFile(config, []byte(`{"schemaVersion":1,"projects":[{"id":"only-in-mine","path":"A"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(mine.Path, ".git", "workcopy.env"), []byte("WORKCOPY_ROOT="+lanes+"\nWORKCOPY_CONFIG="+config+"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(mine.Path, ".git", "paragit.env"), []byte("PARAGIT_ROOT="+lanes+"\nPARAGIT_CONFIG="+config+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -64,7 +64,7 @@ func TestRepositorySettingsApplyToScopedCalls(t *testing.T) {
 func TestRepositorySettingsRefusalsReachTheCaller(t *testing.T) {
 	session := connectServer(t, New(nil, "test", Options{Root: filepath.Join(t.TempDir(), "lanes")}))
 	r := projectRepository(t, "x\n")
-	if err := os.WriteFile(filepath.Join(r.Path, ".git", "workcopy.env"), []byte("WORKCOPY_GIT=/bin/true\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.Path, ".git", "paragit.env"), []byte("PARAGIT_GIT=/bin/true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	out := call(t, session, "list", map[string]any{"repo": r.Path})

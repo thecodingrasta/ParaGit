@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 func TestLongPathAdviceFiresExactlyAtTheWindowsLimit(t *testing.T) {
-	directory := `C:\lanes\.workcopy-reviews\lane-abcd1234` // 38 characters
+	directory := `C:\lanes\.paragit-reviews\lane-abcd1234` // 37 characters
 	pad := func(total int) string { return strings.Repeat("x", total-len(directory)-1) }
 	cases := []struct {
 		name    string
@@ -22,6 +22,8 @@ func TestLongPathAdviceFiresExactlyAtTheWindowsLimit(t *testing.T) {
 	}{
 		{"259 characters is allowed", "windows", pad(259), false, false},
 		{"260 characters is refused by Git", "windows", pad(260), false, true},
+		{"UTF-8 bytes do not count", "windows", pad(258) + "é", false, false},
+		{"astral code point takes two UTF-16 units", "windows", pad(258) + "🚀", false, true},
 		{"far over", "windows", pad(400), false, true},
 		{"fine once core.longpaths is on", "windows", pad(400), true, false},
 		{"never on Linux", "linux", pad(400), false, false},
@@ -33,7 +35,7 @@ func TestLongPathAdviceFiresExactlyAtTheWindowsLimit(t *testing.T) {
 			t.Errorf("%s: warning=%v, want %v: %q", c.name, got != "", c.warn, got)
 		}
 		if got != "" {
-			for _, must := range []string{"core.longpaths", "git -C", "config core.longpaths true", "Workcopy's own Git commands"} {
+			for _, must := range []string{"core.longpaths", "git -C", "config core.longpaths true", "ParaGit's own Git commands"} {
 				if !strings.Contains(got, must) {
 					t.Errorf("%s: the warning must contain %q: %s", c.name, must, got)
 				}
@@ -57,7 +59,7 @@ func TestReviewDirectoryNamesProveOwnershipInBothFormats(t *testing.T) {
 	}
 	snapshot := model.Snapshot{Manifest: model.Manifest{Name: "task"}}
 	id := "0123456789abcdef0123456789abcdef"
-	reviews := filepath.Join(e.WorkRoot, ".workcopy-reviews")
+	reviews := filepath.Join(e.WorkRoot, ".paragit-reviews")
 	valid := []string{"task-01234567", "task-0123456789ab", "task-" + id}
 	for _, name := range valid {
 		if err = e.validateReviewPath(snapshot, model.Review{ID: id, Path: filepath.Join(reviews, name)}); err != nil {
@@ -120,7 +122,7 @@ func TestNewReviewsUseTheShortNameAndNeverCollide(t *testing.T) {
 	}
 	// Taking the short name lengthens the next candidate instead of colliding.
 	id := "aaaaaaaabbbbbbbbccccccccdddddddd"
-	if err = os.MkdirAll(filepath.Join(e.WorkRoot, ".workcopy-reviews", "other-aaaaaaaa"), 0755); err != nil {
+	if err = os.MkdirAll(filepath.Join(e.WorkRoot, ".paragit-reviews", "other-aaaaaaaa"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	got, err := e.newReviewDirectory("other", id)
@@ -128,7 +130,7 @@ func TestNewReviewsUseTheShortNameAndNeverCollide(t *testing.T) {
 		t.Errorf("a taken short name must lengthen: %q %v", got, err)
 	}
 	// An existing 32-digit review is still discoverable and valid.
-	if err = os.MkdirAll(filepath.Join(e.WorkRoot, ".workcopy-reviews", "legacy-"+id), 0755); err != nil {
+	if err = os.MkdirAll(filepath.Join(e.WorkRoot, ".paragit-reviews", "legacy-"+id), 0755); err != nil {
 		t.Fatal(err)
 	}
 	found, err := e.retainedReviews(ctx, "legacy")

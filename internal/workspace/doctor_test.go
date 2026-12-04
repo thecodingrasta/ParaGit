@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/git"
-	"workcopy/internal/testutil"
+	"paragit/internal/git"
+	"paragit/internal/testutil"
 )
 
 // WC-002 / WC-006: the warning fires for the combination that goes wrong (the
@@ -49,13 +49,13 @@ func TestDriveWarningsFireOnlyForLinuxBuildOnAWindowsDriveUnderWSL(t *testing.T)
 			// Each warning carries the remedy for the location it is about.
 			switch {
 			case strings.Contains(warning, "lane storage"):
-				for _, must := range []string{"WORKCOPY_ROOT", "WSL filesystem", "repository can stay"} {
+				for _, must := range []string{"PARAGIT_ROOT", "WSL filesystem", "repository can stay"} {
 					if !strings.Contains(warning, must) {
 						t.Errorf("%s: lane storage warning lacks %q: %s", c.name, must, warning)
 					}
 				}
 			default:
-				for _, must := range []string{"prunable", "workcopy.exe"} {
+				for _, must := range []string{"prunable", "paragit.exe"} {
 					if !strings.Contains(warning, must) {
 						t.Errorf("%s: repository warning lacks %q: %s", c.name, must, warning)
 					}
@@ -75,7 +75,7 @@ func TestCreateWarnsAboutLaneStorageOnAWindowsDrive(t *testing.T) {
 	t.Cleanup(func() { underWSL = was })
 	underWSL = func() bool { return true }
 	want := runtime.GOOS == "linux"
-	if got := LaneStorageWarning("/mnt/c/lanes"); (got != "") != want || want && !strings.Contains(got, "WORKCOPY_ROOT") {
+	if got := LaneStorageWarning("/mnt/c/lanes"); (got != "") != want || want && !strings.Contains(got, "PARAGIT_ROOT") {
 		t.Fatalf("on %s a /mnt/c lane root should warn=%v, got %q", runtime.GOOS, want, got)
 	}
 }
@@ -90,7 +90,7 @@ func TestDoctorReportsGitProgramLineEndingsAndRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitPath, _ := exec.LookPath("git")
-	for _, want := range []string{"Workcopy test-version", "Git: git version", gitPath, "Repository: ", "core.autocrlf=true", "No installations", "Repository volume: ", "Lane storage volume: ", "block clone "} {
+	for _, want := range []string{"ParaGit test-version", "Git: git version", gitPath, "Repository: ", "core.autocrlf=true", "No installations", "Repository volume: ", "Lane storage volume: ", "block clone "} {
 		if !strings.Contains(report.Message, want) {
 			t.Errorf("doctor message lacks %q:\n%s", want, report.Message)
 		}

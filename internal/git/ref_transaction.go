@@ -21,7 +21,7 @@ func (r *Repository) UpdateCheckedOutBranch(ctx context.Context, branch, base, c
 	}
 	// Closing stdin releases prepared locks through Git's normal abort path.
 	// Killing Git on context cancellation could leave its lockfiles behind.
-	command := r.Command(context.WithoutCancel(ctx), r.Root, "update-ref", "-m", "workcopy: land approved batch", "--stdin")
+	command := r.Command(context.WithoutCancel(ctx), r.Root, "update-ref", "-m", "paragit: land approved batch", "--stdin")
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return err

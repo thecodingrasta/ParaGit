@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "paragit": {
+        "type": "local",
+        "command": ["paragit", "mcp"],
+        "codemode": false
+      }
+    }
+  }
+}

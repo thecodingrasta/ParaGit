@@ -10,13 +10,13 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
 )
 
 // WC-002: the Git program must be selectable, because on WSL the first git on
 // PATH is not necessarily the one that owns the checkout.
-func TestWorkcopyGitSelectsTheProgramAndFailsClosed(t *testing.T) {
+func TestParaGitGitSelectsTheProgramAndFailsClosed(t *testing.T) {
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git unavailable")
@@ -44,7 +44,7 @@ func TestWorkcopyGitSelectsTheProgramAndFailsClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		if body, readErr := os.ReadFile(marker); readErr != nil || !strings.Contains(string(body), "ran") {
-			t.Fatal("WORKCOPY_GIT program was not the one executed")
+			t.Fatal("PARAGIT_GIT program was not the one executed")
 		}
 	}
 

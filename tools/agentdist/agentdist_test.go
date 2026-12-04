@@ -149,7 +149,7 @@ func TestPackagesAreReproducibleCompleteAndChecksummed(t *testing.T) {
 				t.Errorf("%s portable Agent Plugin omitted mcp.json", item.ID)
 			}
 		}
-		for _, skill := range []string{"workcopy-setup", "workcopy-lane-manager", "workcopy-safe-review", "workcopy-storage-guardian", "workcopy-multi-agent-orchestration", "workcopy-repository-validation"} {
+		for _, skill := range []string{"paragit-setup", "paragit-lane-manager", "paragit-safe-review", "paragit-storage-guardian", "paragit-multi-agent-orchestration", "paragit-repository-validation"} {
 			if _, found := members[item.SkillsPath+"/"+skill+"/SKILL.md"]; !found {
 				t.Errorf("%s omitted canonical skill %s", item.ID, skill)
 			}
@@ -172,7 +172,7 @@ func TestContractValidationRejectsUnknownMCPArgument(t *testing.T) {
 		t.Fatal(err)
 	}
 	filename, examples := contractExamples(t, root)
-	examples["workcopy_destroy"]["force"] = json.RawMessage("true")
+	examples["paragit_destroy"]["force"] = json.RawMessage("true")
 	body, err := json.Marshal(examples)
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func TestContractValidationRejectsMissingRequiredMCPArgument(t *testing.T) {
 		t.Fatal(err)
 	}
 	filename, examples := contractExamples(t, root)
-	delete(examples["workcopy_create"], "dryRun")
+	delete(examples["paragit_create"], "dryRun")
 	body, err := json.Marshal(examples)
 	if err != nil {
 		t.Fatal(err)
@@ -230,10 +230,10 @@ func contractExamples(t *testing.T, root string) (string, map[string]map[string]
 }
 
 func TestPluginCommandAndWorkingDirectoryRejectEscape(t *testing.T) {
-	if !validPluginCommand("workcopy") || !validPluginCommand("./bin/server") {
+	if !validPluginCommand("paragit") || !validPluginCommand("./bin/server") {
 		t.Fatal("valid plugin command rejected")
 	}
-	for _, value := range []string{"workcopy mcp", "../bin/server", "${PLUGIN_ROOT}/server"} {
+	for _, value := range []string{"paragit mcp", "../bin/server", "${PLUGIN_ROOT}/server"} {
 		if validPluginCommand(value) {
 			t.Errorf("unsafe plugin command accepted: %q", value)
 		}
@@ -250,21 +250,21 @@ func TestPluginCommandAndWorkingDirectoryRejectEscape(t *testing.T) {
 
 func TestOpenCodeAdapterUsesCurrentLocalMCPShape(t *testing.T) {
 	valid := map[string][]byte{
-		"opencode.json": []byte(`{"mcp":{"servers":{"workcopy":{"type":"local","command":["workcopy","mcp"]}}}}`),
+		"opencode.json": []byte(`{"mcp":{"servers":{"paragit":{"type":"local","command":["paragit","mcp"]}}}}`),
 	}
 	if err := validateOpenCodeMCPConfig(valid, "opencode.json"); err != nil {
 		t.Fatalf("valid OpenCode MCP configuration rejected: %v", err)
 	}
 	legacy := map[string][]byte{
-		"opencode.json": []byte(`{"mcp":{"workcopy":{"type":"local","command":["workcopy","mcp"]}}}`),
+		"opencode.json": []byte(`{"mcp":{"paragit":{"type":"local","command":["paragit","mcp"]}}}`),
 	}
 	if err := validateOpenCodeMCPConfig(legacy, "opencode.json"); err == nil {
-		t.Fatal("legacy direct mcp.workcopy configuration was accepted")
+		t.Fatal("legacy direct mcp.paragit configuration was accepted")
 	}
 }
 
-func TestWorkcopyOpenCodeExposesDirectTools(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join(repositoryRoot(t), "agent-distribution", "workcopy", "adapters", "opencode", "opencode.json"))
+func TestParaGitOpenCodeExposesDirectTools(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join(repositoryRoot(t), "agent-distribution", "paragit", "adapters", "opencode", "opencode.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,14 +278,14 @@ func TestWorkcopyOpenCodeExposesDirectTools(t *testing.T) {
 	if err = json.Unmarshal(body, &config); err != nil {
 		t.Fatal(err)
 	}
-	server := config.MCP.Servers["workcopy"]
+	server := config.MCP.Servers["paragit"]
 	if server.CodeMode == nil || *server.CodeMode {
-		t.Fatal("Workcopy OpenCode tools must be exposed directly")
+		t.Fatal("ParaGit OpenCode tools must be exposed directly")
 	}
 }
 
 func TestAntigravityPromptsStayWithinMarketplaceLimits(t *testing.T) {
-	manifest := []byte(`{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"workcopy","displayName":"Workcopy","version":"0.1.5","description":"Workcopy lanes","license":"GPL-3.0-or-later","author":{"name":"Workcopy maintainers"},"suggestedPrompts":["Check setup","Preview a lane","Prepare review"]}`)
+	manifest := []byte(`{"$schema":"https://antigravity.google/schemas/v1/plugin.json","name":"paragit","displayName":"ParaGit","version":"0.1.5","description":"ParaGit lanes","license":"GPL-3.0-or-later","author":{"name":"ParaGit maintainers"},"suggestedPrompts":["Check setup","Preview a lane","Prepare review"]}`)
 	files := map[string][]byte{".antigravity-plugin/plugin.json": manifest}
 	if err := validateAntigravityManifest(files, "0.1.5", "GPL-3.0-or-later"); err != nil {
 		t.Fatalf("valid Antigravity manifest rejected: %v", err)
@@ -307,10 +307,10 @@ func TestAntigravityPromptsStayWithinMarketplaceLimits(t *testing.T) {
 			SuggestedPrompts []string `json:"suggestedPrompts"`
 		}{
 			Schema: "https://antigravity.google/schemas/v1/plugin.json",
-			Name:   "workcopy", DisplayName: "Workcopy", Version: "0.1.5", Description: "Workcopy lanes", License: "GPL-3.0-or-later",
+			Name:   "paragit", DisplayName: "ParaGit", Version: "0.1.5", Description: "ParaGit lanes", License: "GPL-3.0-or-later",
 			Author: struct {
 				Name string `json:"name"`
-			}{Name: "Workcopy maintainers"},
+			}{Name: "ParaGit maintainers"},
 			SuggestedPrompts: prompts,
 		})
 		if err != nil {
@@ -336,11 +336,11 @@ func TestRepositoryMarketplaceRequiresContainedMatchingPluginSource(t *testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var marketplace githubMarketplaceManifest
-			body := []byte(`{"name":"workcopy-tools","owner":{"name":"Workcopy maintainers"},"plugins":[{"name":"workcopy","description":"Workcopy plugin","source":"` + test.source + `"}]}`)
+			body := []byte(`{"name":"paragit-tools","owner":{"name":"ParaGit maintainers"},"plugins":[{"name":"paragit","description":"ParaGit plugin","source":"` + test.source + `"}]}`)
 			if err := decodeStrict(body, &marketplace); err != nil {
 				t.Fatal(err)
 			}
-			err := validateMarketplaceListing("marketplace.json", marketplace, "workcopy", "0.1.5", "adapter")
+			err := validateMarketplaceListing("marketplace.json", marketplace, "paragit", "0.1.5", "adapter")
 			if (err != nil) != test.wantError {
 				t.Fatalf("validateMarketplaceListing() error = %v, wantError %v", err, test.wantError)
 			}
@@ -456,9 +456,9 @@ func nativeMarketplaceFixture(t *testing.T, version string, includeSourceFiles b
 		filepath.Join(root, "COPYRIGHT"):                                         "Copyright Product maintainers\n",
 		filepath.Join(distributionRoot, "plugin", "skills", "setup", "SKILL.md"): string(skillBody),
 		filepath.Join(adapterRoot, "skills", "setup", "SKILL.md"):                string(skillBody),
-		filepath.Join(root, ".claude-plugin", "marketplace.json"):                `{"name":"product-tools","owner":{"name":"Product maintainers"},"plugins":[{"name":"workcopy","description":"Product plugin","source":"./agent-distribution/product/adapters/claude-code"}]}`,
+		filepath.Join(root, ".claude-plugin", "marketplace.json"):                `{"name":"product-tools","owner":{"name":"Product maintainers"},"plugins":[{"name":"paragit","description":"Product plugin","source":"./agent-distribution/product/adapters/claude-code"}]}`,
 	}
-	manifest, err := json.Marshal(repositoryPluginManifest{Name: "workcopy", Version: version, Description: "Product plugin", License: "MIT"})
+	manifest, err := json.Marshal(repositoryPluginManifest{Name: "paragit", Version: version, Description: "Product plugin", License: "MIT"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestDistributionToolkitAcceptsProductSpecificMetadataAndPrefixes(t *testing
 
 func TestPackagePreservesDeclaredExecutableMode(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "adapter.zip")
-	if err := writePackageArchive(filename, map[string][]byte{"bin/workcopy": []byte("binary fixture")}, []string{"bin/workcopy"}); err != nil {
+	if err := writePackageArchive(filename, map[string][]byte{"bin/paragit": []byte("binary fixture")}, []string{"bin/paragit"}); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := zip.OpenReader(filename)
@@ -575,12 +575,12 @@ func TestPackagePreservesDeclaredExecutableMode(t *testing.T) {
 }
 
 func TestAgentPluginNameFollowsVersionedSpecConstraints(t *testing.T) {
-	for _, name := range []string{"workcopy", "tools.linter", "a1"} {
+	for _, name := range []string{"paragit", "tools.linter", "a1"} {
 		if !validAgentPluginName(name) {
 			t.Errorf("valid Agent Plugin name rejected: %q", name)
 		}
 	}
-	for _, name := range []string{"", "Workcopy", "-start", "end-", "too--many", "too..many", strings.Repeat("a", 65)} {
+	for _, name := range []string{"", "ParaGit", "-start", "end-", "too--many", "too..many", strings.Repeat("a", 65)} {
 		if validAgentPluginName(name) {
 			t.Errorf("invalid Agent Plugin name accepted: %q", name)
 		}
@@ -608,7 +608,7 @@ func repositoryRoot(t *testing.T) string {
 	}
 	for directory := current; ; directory = filepath.Dir(directory) {
 		body, readErr := os.ReadFile(filepath.Join(directory, "go.mod"))
-		if readErr == nil && strings.HasPrefix(string(body), "module workcopy\n") {
+		if readErr == nil && strings.HasPrefix(string(body), "module paragit\n") {
 			return directory
 		}
 		parent := filepath.Dir(directory)

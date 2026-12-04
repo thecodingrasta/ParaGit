@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 // inputs builds injectable sources. file, when non-empty, is served for any
@@ -35,9 +35,9 @@ func inputs(body string, env map[string]string, flags map[string][]string) Input
 
 func explicitPath() string {
 	if runtime.GOOS == "windows" {
-		return `C:\cfg\workcopy.env`
+		return `C:\cfg\paragit.env`
 	}
-	return "/cfg/workcopy.env"
+	return "/cfg/paragit.env"
 }
 
 func load(t *testing.T, body string, env map[string]string, flags map[string][]string) *Resolved {
@@ -55,7 +55,7 @@ func load(t *testing.T, body string, env map[string]string, flags map[string][]s
 }
 
 func TestPrecedenceIsFlagThenEnvironmentThenFileThenDefault(t *testing.T) {
-	body := "WORKCOPY_TOOL_TIMEOUT=5m\nWORKCOPY_MAX_LANES=7\nWORKCOPY_RESERVE_MIB=4096\n"
+	body := "PARAGIT_TOOL_TIMEOUT=5m\nPARAGIT_MAX_LANES=7\nPARAGIT_RESERVE_MIB=4096\n"
 	cases := []struct {
 		name   string
 		env    map[string]string
@@ -87,7 +87,7 @@ func TestEveryDefinitionIsDocumentedAndResolvable(t *testing.T) {
 	r := load(t, "", nil, nil)
 	seen := map[string]bool{}
 	for _, d := range Definitions {
-		if seen[d.Key] || d.Description == "" || !strings.HasPrefix(d.Key, "WORKCOPY_") {
+		if seen[d.Key] || d.Description == "" || !strings.HasPrefix(d.Key, "PARAGIT_") {
 			t.Errorf("bad definition %+v", d)
 		}
 		seen[d.Key] = true
@@ -104,7 +104,7 @@ func TestEveryDefinitionIsDocumentedAndResolvable(t *testing.T) {
 }
 
 func TestListsAccumulateInTheFileAndSplitOnSemicolons(t *testing.T) {
-	body := "WORKCOPY_AGENT_CONTEXT_INCLUDE=docs/agents/**;.team/rules/**\nWORKCOPY_AGENT_CONTEXT_INCLUDE=extra/**\nWORKCOPY_AGENT_CONTEXT_EXCLUDE=.kiro/specs/**\n"
+	body := "PARAGIT_AGENT_CONTEXT_INCLUDE=docs/agents/**;.team/rules/**\nPARAGIT_AGENT_CONTEXT_INCLUDE=extra/**\nPARAGIT_AGENT_CONTEXT_EXCLUDE=.kiro/specs/**\n"
 	r := load(t, body, nil, nil)
 	if got := strings.Join(r.List(AgentContextInclude), "|"); got != "docs/agents/**|.team/rules/**|extra/**" {
 		t.Fatalf("include list: %s", got)
@@ -142,17 +142,17 @@ func TestInvalidValuesAreRejectedWithTheKeyAndTheRange(t *testing.T) {
 }
 
 func TestSettingsFileSyntax(t *testing.T) {
-	good := "\xef\xbb\xbf# comment\r\nexport WORKCOPY_MAX_LANES=9 # trailing\r\nOTHER_TOOL=ignored\r\nWORKCOPY_ROOT=\"/tmp/a b\"\r\nWORKCOPY_CONFIG='/tmp/c d.json'\r\n\r\n"
+	good := "\xef\xbb\xbf# comment\r\nexport PARAGIT_MAX_LANES=9 # trailing\r\nOTHER_TOOL=ignored\r\nPARAGIT_ROOT=\"/tmp/a b\"\r\nPARAGIT_CONFIG='/tmp/c d.json'\r\n\r\n"
 	values, err := ParseEnvFile([]byte(good))
 	if err != nil || values[MaxLanes][0] != "9" || values[Root][0] != "/tmp/a b" || values[Config][0] != "/tmp/c d.json" || len(values) != 3 {
 		t.Fatalf("%v %v", values, err)
 	}
 	for name, body := range map[string]string{
-		"no equals":      "WORKCOPY_MAX_LANES",
-		"typo":           "WORKCOPY_MAX_LANE=3",
-		"open quote":     `WORKCOPY_ROOT="x`,
-		"open single":    `WORKCOPY_ROOT='x`,
-		"recursive file": "WORKCOPY_SETTINGS=/x",
+		"no equals":      "PARAGIT_MAX_LANES",
+		"typo":           "PARAGIT_MAX_LANE=3",
+		"open quote":     `PARAGIT_ROOT="x`,
+		"open single":    `PARAGIT_ROOT='x`,
+		"recursive file": "PARAGIT_SETTINGS=/x",
 	} {
 		if _, err := ParseEnvFile([]byte(body)); err == nil {
 			t.Errorf("%s must be rejected", name)
@@ -164,9 +164,9 @@ func TestMissingFileIsFineUnlessExplicitlyNamed(t *testing.T) {
 	if _, err := Load(inputs("", nil, nil)); err != nil {
 		t.Fatalf("no per-user file is the normal first run: %v", err)
 	}
-	named := "/nope/workcopy.env"
+	named := "/nope/paragit.env"
 	if runtime.GOOS == "windows" {
-		named = `C:\nope\workcopy.env`
+		named = `C:\nope\paragit.env`
 	}
 	_, err := Load(inputs("", map[string]string{FileEnvironment: named}, nil))
 	var failure *model.Failure
@@ -177,7 +177,7 @@ func TestMissingFileIsFineUnlessExplicitlyNamed(t *testing.T) {
 
 func TestDefaultPathPerPlatform(t *testing.T) {
 	dir := func() (string, error) { return "base", nil }
-	for goos, want := range map[string]string{"linux": filepath.Join("base", "workcopy", "workcopy.env"), "darwin": filepath.Join("base", "Workcopy", "workcopy.env"), "windows": filepath.Join("base", "Workcopy", "workcopy.env")} {
+	for goos, want := range map[string]string{"linux": filepath.Join("base", "paragit", "paragit.env"), "darwin": filepath.Join("base", "ParaGit", "paragit.env"), "windows": filepath.Join("base", "ParaGit", "paragit.env")} {
 		if got, err := DefaultPath(dir, goos); err != nil || got != want {
 			t.Errorf("%s: %s %v", goos, got, err)
 		}
@@ -189,7 +189,7 @@ func TestExportOnlyFillsWhatTheEnvironmentLacks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		program = `C:\git\git.exe`
 	}
-	r := load(t, "WORKCOPY_GIT="+program+"\nWORKCOPY_IO_WORKERS=3\n", nil, nil)
+	r := load(t, "PARAGIT_GIT="+program+"\nPARAGIT_IO_WORKERS=3\n", nil, nil)
 	set := map[string]string{}
 	environ := func(key string) (string, bool) {
 		value, ok := map[string]string{IOWorkers: "8"}[key]
@@ -216,7 +216,7 @@ func TestTemplateParsesAsEmptyAndNamesEverySetting(t *testing.T) {
 }
 
 func FuzzParseEnvFile(f *testing.F) {
-	for _, seed := range []string{"", "WORKCOPY_MAX_LANES=3\n", "A=B\r\n#c\n", `WORKCOPY_ROOT="a\"b"`, "export WORKCOPY_JSON=on", "\xef\xbb\xbfWORKCOPY_GIT='x'"} {
+	for _, seed := range []string{"", "PARAGIT_MAX_LANES=3\n", "A=B\r\n#c\n", `PARAGIT_ROOT="a\"b"`, "export PARAGIT_JSON=on", "\xef\xbb\xbfPARAGIT_GIT='x'"} {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {

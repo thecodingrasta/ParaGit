@@ -3,11 +3,11 @@ package state
 import (
 	"testing"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 // Windows returns a relative link target with backslashes however it was
-// written, but Git and Workcopy's baseline hold the slash form; a mapping to a
+// written, but Git and ParaGit's baseline hold the slash form; a mapping to a
 // shared directory is absolute and must be compared exactly as Windows reports
 // it. The Windows CI job exercises the real round trip; this pins the rule on
 // every platform.

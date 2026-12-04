@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The converter must be reversible on anything Workcopy would convert, and
+// The converter must be reversible on anything ParaGit would convert, and
 // must never touch what it declines to convert, whatever the bytes are.
 func FuzzConversionRoundTrip(f *testing.F) {
 	for _, seed := range []string{"", "a", "\n", "a\nb\n", "a\r\nb", "\r", "\r\r\n", "é\n\x00\n", "a\n\n\nb", "\x1a", "line\rmac\nunix\r\n"} {

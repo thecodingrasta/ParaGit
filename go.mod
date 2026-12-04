@@ -1,4 +1,4 @@
-module workcopy
+module paragit
 
 go 1.27.4
 

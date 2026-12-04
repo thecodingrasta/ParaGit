@@ -28,14 +28,15 @@ const MaxMetadataBytes int64 = 16 << 20
 // conflict, resolved by choosing a side). Memory use therefore does not grow
 // with the size of the biggest file in a repository or in build output.
 //
-// MaxFileBytes is the separate hard limit, above which Workcopy refuses a
+// MaxFileBytes is the separate hard limit, above which ParaGit refuses a
 // tracked file instead of copying it. Both can be changed; neither is a limit on
-// what a lane may contain, only on what Workcopy will copy into one.
+// what a lane may contain, only on what ParaGit will copy into one.
 const (
 	DefaultInlineFileBytes int64 = 64 << 20
 	DefaultMaxFileBytes    int64 = 2 << 30
+	MaxSupportedFileBytes  int64 = 1 << 40
 	// MaxFileMiBKey is the settings key and environment variable for the hard limit.
-	MaxFileMiBKey = "WORKCOPY_MAX_FILE_MIB"
+	MaxFileMiBKey = "PARAGIT_MAX_FILE_MIB"
 )
 
 var (
@@ -51,10 +52,10 @@ func init() {
 	}
 }
 
-// InlineFileBytes is the largest file Workcopy keeps in memory.
+// InlineFileBytes is the largest file ParaGit keeps in memory.
 func InlineFileBytes() int64 { return inlineFileBytes.Load() }
 
-// MaxFileBytes is the largest tracked file Workcopy will copy into a lane.
+// MaxFileBytes is the largest tracked file ParaGit will copy into a lane.
 func MaxFileBytes() int64 { return maxFileBytes.Load() }
 
 // SetMaxFileBytes changes the hard limit and returns a function that restores it.
@@ -222,7 +223,7 @@ type Discovery struct {
 
 // DestroyPolicy lists local-only files (never tracked source) that deletion may
 // discard without --force, typically build output. Only an owner-supplied
-// configuration is trusted to grant this; a committed .workcopy.json is not.
+// configuration is trusted to grant this; a committed .paragit.json is not.
 type DestroyPolicy struct {
 	Discard []string `json:"discard,omitempty"`
 }
@@ -253,14 +254,15 @@ type Mapping struct {
 	Fingerprint        string            `json:"fingerprint"`
 }
 type Review struct {
-	ID         string                 `json:"id"`
-	Path       string                 `json:"path,omitempty"`
-	Worktree   bool                   `json:"worktree,omitempty"`
-	State      string                 `json:"state"`
-	BaseCommit string                 `json:"baseCommit"`
-	Commit     string                 `json:"commit,omitempty"`
-	Generation uint64                 `json:"generation"`
-	Files      map[string]FileVersion `json:"files"`
+	ID          string                 `json:"id"`
+	OwnedWrites bool                   `json:"ownedWrites,omitempty"`
+	Path        string                 `json:"path,omitempty" paragitPath:"absolute"`
+	Worktree    bool                   `json:"worktree,omitempty"`
+	State       string                 `json:"state"`
+	BaseCommit  string                 `json:"baseCommit"`
+	Commit      string                 `json:"commit,omitempty"`
+	Generation  uint64                 `json:"generation"`
+	Files       map[string]FileVersion `json:"files"`
 }
 type Conflict struct {
 	ID             string      `json:"id"`
@@ -299,7 +301,8 @@ type Manifest struct {
 	RespectExecutableBits bool   `json:"respectExecutableBits"`
 	// LocalGit records that the lane was initialized with an isolated,
 	// standalone local .git repository (never a worktree or remote).
-	LocalGit bool `json:"localGit,omitempty"`
+	LocalGit         bool   `json:"localGit,omitempty"`
+	LocalGitBaseline string `json:"localGitBaseline,omitempty"`
 	// OwnerConfig records that Config came from a file the owner chose
 	// (--config, or the MCP server's --config) rather than from the repository.
 	OwnerConfig bool      `json:"ownerConfig,omitempty"`

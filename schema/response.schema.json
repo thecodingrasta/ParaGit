@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Workcopy response envelope version 1",
+  "title": "ParaGit response envelope version 1",
   "description": "Command-specific fields are additive; clients must ignore unknown response fields.",
   "type": "object",
   "required": [

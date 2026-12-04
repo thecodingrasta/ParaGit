@@ -2,12 +2,12 @@ package state
 
 import (
 	"fmt"
+	"paragit/internal/agents"
+	"paragit/internal/eol"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
 	"path/filepath"
 	"strings"
-	"workcopy/internal/agents"
-	"workcopy/internal/eol"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
 )
 
 func validateVersion(version model.FileVersion) error {
@@ -31,7 +31,7 @@ func validateVersion(version model.FileVersion) error {
 	default:
 		return fmt.Errorf("unsupported file kind %q", version.Kind)
 	}
-	if !digest.MatchString(version.Hash) || version.Size < 0 || version.Size > model.MaxFileBytes() {
+	if !digest.MatchString(version.Hash) || version.Size < 0 || version.Size > model.MaxSupportedFileBytes {
 		return fmt.Errorf("invalid file size or content hash")
 	}
 	if version.ObjectID != "" && !validHex(version.ObjectID, 40) && !validHex(version.ObjectID, 64) {

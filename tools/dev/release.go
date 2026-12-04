@@ -20,9 +20,9 @@ import (
 )
 
 var releaseVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([a-z]+)?(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$`)
-var assetName = regexp.MustCompile(`^workcopy_v[0-9A-Za-z.-]+_(linux|windows|darwin)_(amd64|arm64)(\.exe)?$`)
-var sourceAssetName = regexp.MustCompile(`^workcopy_v[0-9A-Za-z.-]+_source\.tar\.gz$`)
-var agentPluginAssetName = regexp.MustCompile(`^workcopy_agent_[a-z0-9-]+_v[0-9A-Za-z.-]+\.zip$`)
+var assetName = regexp.MustCompile(`^paragit_v[0-9A-Za-z.-]+_(linux|windows|darwin)_(amd64|arm64)(\.exe)?$`)
+var sourceAssetName = regexp.MustCompile(`^paragit_v[0-9A-Za-z.-]+_source\.tar\.gz$`)
+var agentPluginAssetName = regexp.MustCompile(`^paragit_agent_[a-z0-9-]+_v[0-9A-Za-z.-]+\.zip$`)
 
 func validVersion(value string) bool { return len(value) <= 64 && releaseVersion.MatchString(value) }
 
@@ -106,7 +106,7 @@ func release(ctx context.Context, root, version string, nativeOnly bool) error {
 	if err != nil {
 		return err
 	}
-	sourceName := "workcopy_" + version + "_source.tar.gz"
+	sourceName := "paragit_" + version + "_source.tar.gz"
 	if err = writeArchive(filepath.Join(root, "dist", sourceName), source); err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ func release(ctx context.Context, root, version string, nativeOnly bool) error {
 			if err != nil {
 				return err
 			}
-			filename := fmt.Sprintf("workcopy_%s_%s_%s", version, goos, goarch)
+			filename := fmt.Sprintf("paragit_%s_%s_%s", version, goos, goarch)
 			if goos == "windows" {
 				filename += ".exe"
 			}
@@ -209,7 +209,7 @@ func correspondingSource(ctx context.Context, root, version string) ([]archiveEn
 		return nil, err
 	}
 	// Vendor only in a private disposable copy, never in the consumer checkout.
-	temporary, err := os.MkdirTemp("", "workcopy-source-*")
+	temporary, err := os.MkdirTemp("", "paragit-source-*")
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ func correspondingSource(ctx context.Context, root, version string) ([]archiveEn
 	if err != nil {
 		return nil, err
 	}
-	info := "Version: " + version + "\nCompiler: " + runtime.Version() + "\nCompiler source: https://go.dev/dl/" + runtime.Version() + ".src.tar.gz\nSet CGO_ENABLED=0 and your GOOS/GOARCH.\nBuild: go build -mod=vendor -trimpath -buildvcs=false -ldflags=\"-X workcopy/internal/cli.Version=" + version + "\" ./cmd/workcopy\n"
+	info := "Version: " + version + "\nCompiler: " + runtime.Version() + "\nCompiler source: https://go.dev/dl/" + runtime.Version() + ".src.tar.gz\nSet CGO_ENABLED=0 and your GOOS/GOARCH.\nBuild: go build -mod=vendor -trimpath -buildvcs=false -ldflags=\"-X paragit/internal/cli.Version=" + version + "\" ./cmd/paragit\n"
 	entries = append(entries, archiveEntry{Name: "BUILDINFO.txt", Data: []byte(info), Mode: 0644})
 	return entries, nil
 }

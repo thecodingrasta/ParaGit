@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // Several repositories are in daily use at once, each with its own lanes. These
@@ -32,7 +32,7 @@ func gitDirOf(t *testing.T, r *testutil.Repository) string {
 
 func writeProjectSettings(t *testing.T, r *testutil.Repository, body string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(gitDirOf(t, r), "workcopy.env"), []byte(body), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(gitDirOf(t, r), "paragit.env"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -77,7 +77,7 @@ func TestEachRepositoryKeepsItsOwnSettingsAndLanes(t *testing.T) {
 	if err := os.WriteFile(alphaConfig, []byte(`{"schemaVersion":1,"projects":[{"id":"alpha-app","path":"app"}],"destroy":{"discard":["out/**"]}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	writeProjectSettings(t, alpha, "WORKCOPY_ROOT="+alphaLanes+"\nWORKCOPY_CONFIG="+alphaConfig+"\n")
+	writeProjectSettings(t, alpha, "PARAGIT_ROOT="+alphaLanes+"\nPARAGIT_CONFIG="+alphaConfig+"\n")
 
 	// Alpha: lane root and owner config come from its own settings file.
 	created := laneReport(t, alpha.Path, nil, 0, "create", "task", "--project", "alpha-app")
@@ -138,13 +138,13 @@ func TestProjectSettingsPrecedenceAndRefusals(t *testing.T) {
 	fromFile := filepath.Join(r.Parent, "from-file")
 	fromEnvironment := filepath.Join(r.Parent, "from-environment")
 	fromFlag := filepath.Join(r.Parent, "from-flag")
-	writeProjectSettings(t, r, "WORKCOPY_ROOT="+fromFile+"\n")
+	writeProjectSettings(t, r, "PARAGIT_ROOT="+fromFile+"\n")
 
 	// flag > environment > project file.
 	if lane := laneReport(t, r.Path, nil, 0, "create", "a", "--all").Workspace.Path; filepath.Dir(lane) != fromFile {
 		t.Errorf("project file: %s", lane)
 	}
-	env := []string{"WORKCOPY_ROOT=" + fromEnvironment}
+	env := []string{"PARAGIT_ROOT=" + fromEnvironment}
 	if lane := laneReport(t, r.Path, env, 0, "create", "b", "--all").Workspace.Path; filepath.Dir(lane) != fromEnvironment {
 		t.Errorf("environment must beat the project file: %s", lane)
 	}
@@ -156,20 +156,20 @@ func TestProjectSettingsPrecedenceAndRefusals(t *testing.T) {
 	shown := laneReport(t, r.Path, nil, 0, "settings")
 	found := false
 	for _, entry := range shown.Settings {
-		if entry.Key == "WORKCOPY_ROOT" {
-			found = entry.Source == "project" && entry.Origin == filepath.Join(gitDirOf(t, r), "workcopy.env")
+		if entry.Key == "PARAGIT_ROOT" {
+			found = entry.Source == "project" && entry.Origin == filepath.Join(gitDirOf(t, r), "paragit.env")
 		}
 	}
 	if !found || !strings.Contains(shown.Message, "this repository") {
-		t.Errorf("settings must attribute WORKCOPY_ROOT to the project file: %q %+v", shown.Message, shown.Settings)
+		t.Errorf("settings must attribute PARAGIT_ROOT to the project file: %q %+v", shown.Message, shown.Settings)
 	}
 
 	// A project file cannot choose a program to run or a directory to link.
 	for name, body := range map[string]string{
-		"git program": "WORKCOPY_GIT=/bin/true\n",
-		"share":       "WORKCOPY_ALLOW_SHARE_TARGET=/tmp\n",
-		"relative":    "WORKCOPY_ROOT=lanes\n",
-		"typo":        "WORKCOPY_ROOTT=/tmp/x\n",
+		"git program": "PARAGIT_GIT=/bin/true\n",
+		"share":       "PARAGIT_ALLOW_SHARE_TARGET=/tmp\n",
+		"relative":    "PARAGIT_ROOT=lanes\n",
+		"typo":        "PARAGIT_ROOTT=/tmp/x\n",
 	} {
 		writeProjectSettings(t, r, body)
 		stdout, _, code := run(t, r.Path, nil, "list", "--json")
@@ -183,12 +183,12 @@ func TestSettingsInitCreatesTheRepositoryFile(t *testing.T) {
 	t.Parallel()
 	r := projectFixture(t, "delta")
 	report := laneReport(t, r.Path, nil, 0, "settings", "--init", "--project-file")
-	file := filepath.Join(gitDirOf(t, r), "workcopy.env")
+	file := filepath.Join(gitDirOf(t, r), "paragit.env")
 	if !strings.Contains(report.Message, file) {
 		t.Fatalf("message must name the file: %q", report.Message)
 	}
 	body, err := os.ReadFile(file)
-	if err != nil || !strings.Contains(string(body), "# WORKCOPY_ROOT=") || strings.Contains(string(body), "WORKCOPY_GIT") {
+	if err != nil || !strings.Contains(string(body), "# PARAGIT_ROOT=") || strings.Contains(string(body), "PARAGIT_GIT") {
 		t.Fatalf("the template must offer the per-repository keys only: %v\n%s", err, body)
 	}
 	// A second --init must not overwrite what the person edited.
@@ -198,7 +198,7 @@ func TestSettingsInitCreatesTheRepositoryFile(t *testing.T) {
 	// The untouched template is valid: every line is a comment.
 	laneReport(t, r.Path, nil, 0, "list")
 	// It is plain Git-directory content: Git does not see it.
-	if status := gitText(t, r.Path, "status", "--porcelain"); strings.Contains(status, "workcopy.env") {
+	if status := gitText(t, r.Path, "status", "--porcelain"); strings.Contains(status, "paragit.env") {
 		t.Fatalf("the repository file must be invisible to Git: %q", status)
 	}
 	// Outside a repository there is nothing to attach it to.
@@ -250,14 +250,14 @@ func TestSeveralRepositoriesAtTheSameTime(t *testing.T) {
 	}
 }
 
-// One WORKCOPY_ROOT shared by every repository (the obvious thing to put in a
+// One PARAGIT_ROOT shared by every repository (the obvious thing to put in a
 // user settings file) must keep their same-named lanes apart or say plainly why
 // not; it must never let one repository touch another's lane.
 func TestOneSharedRootForSeveralRepositories(t *testing.T) {
 	t.Parallel()
 	alpha, beta := projectFixture(t, "alpha"), projectFixture(t, "beta")
 	shared := filepath.Join(alpha.Parent, "shared-lanes")
-	env := []string{"WORKCOPY_ROOT=" + shared}
+	env := []string{"PARAGIT_ROOT=" + shared}
 	first, _, code := run(t, alpha.Path, env, "create", "task", "--all", "--json")
 	if code != 0 {
 		t.Fatalf("first repository: %d %s", code, first)

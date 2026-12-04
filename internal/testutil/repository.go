@@ -31,7 +31,7 @@ func NewRepository(t testing.TB) *Repository {
 	t.Cleanup(func() {
 		cleanDirectory(parent)
 	})
-	if err := os.WriteFile(filepath.Join(parent, ".workcopy-fixture-owner"), []byte("Workcopy test fixture root\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(parent, ".paragit-fixture-owner"), []byte("ParaGit test fixture root\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r := &Repository{T: t, Parent: parent, Path: filepath.Join(parent, "repository")}
@@ -107,7 +107,7 @@ func NewFixtureRepository(t testing.TB, name string) *Repository {
 func sourceRootFromDirectory(directory string) (string, error) {
 	for depth := 0; depth < 4; depth++ {
 		module, err := os.ReadFile(filepath.Join(directory, "go.mod"))
-		if err == nil && strings.TrimSpace(strings.SplitN(string(module), "\n", 2)[0]) == "module workcopy" {
+		if err == nil && strings.TrimSpace(strings.SplitN(string(module), "\n", 2)[0]) == "module paragit" {
 			return directory, nil
 		}
 		parent := filepath.Dir(directory)
@@ -116,7 +116,7 @@ func sourceRootFromDirectory(directory string) (string, error) {
 		}
 		directory = parent
 	}
-	return "", fmt.Errorf("cannot locate Workcopy source root for trimmed-path fixture tests")
+	return "", fmt.Errorf("cannot locate ParaGit source root for trimmed-path fixture tests")
 }
 
 func (r *Repository) Git(arguments ...string) string {

@@ -1,4 +1,4 @@
-// Package agents is the catalogue of agent tools Workcopy knows: the files each
+// Package agents is the catalogue of agent tools ParaGit knows: the files each
 // reads for instructions, the names their MCP clients announce, and how a
 // lane's choice of tools is settled. It has no dependencies, so settings
 // validation and manifest checks can share it with the planner in agentctx.
@@ -27,9 +27,9 @@ const GenericKey = "generic"
 
 // Catalogue lists conventions known when this version was written (November
 // 2026). Tools that are not listed are not copied; they are reported as
-// candidates so the owner can add them with WORKCOPY_AGENT_CONTEXT_INCLUDE.
+// candidates so the owner can add them with PARAGIT_AGENT_CONTEXT_INCLUDE.
 // Settings, credentials and session state of these tools are deliberately not
-// matched; the owner can opt specific files in with WORKCOPY_AGENT_CONTEXT_CONFIG.
+// matched; the owner can opt specific files in with PARAGIT_AGENT_CONTEXT_CONFIG.
 var Catalogue = []Tool{
 	{GenericKey, "Generic instructions", nil, []string{"AGENTS.md", "AGENTS.override.md", "AGENT.md", "CONVENTIONS.md"}},
 	{"kiro", "Kiro", []string{"kiro"}, []string{".kiro/steering/**", ".kiro/specs/**", ".kiro/agents/**", ".kiro/hooks/**", ".kiro/skills/**", ".kiro/prompts/**", ".kiro/powers/**", ".kiro/scripts/**"}},

@@ -3,10 +3,10 @@ package workspace
 import (
 	"context"
 	"fmt"
+	"paragit/internal/testutil"
 	"path/filepath"
 	"strings"
 	"testing"
-	"workcopy/internal/testutil"
 )
 
 func BenchmarkExpandSource(b *testing.B) {

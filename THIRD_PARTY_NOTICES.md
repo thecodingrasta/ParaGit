@@ -1,6 +1,6 @@
 # Third-party notices
 
-Workcopy's source is licensed under [GNU GPL v3 or later](LICENSE), as stated in [COPYRIGHT](COPYRIGHT). Third-party components retain the licences below.
+ParaGit's source is licensed under [GNU GPL v3 or later](LICENSE), as stated in [COPYRIGHT](COPYRIGHT). Third-party components retain the licences below.
 
 The Go module pins the official Model Context Protocol SDK v1.8.0 and its runtime dependencies. The Git repository does not commit a vendor tree; release source archives include pinned module source. Exact upstream licence texts are preserved in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), which is included in release archives. The SDK's licence records its Apache-2.0/MIT licensing transition; do not describe all SDK code as MIT-only.
 
@@ -20,4 +20,4 @@ The Go module pins the official Model Context Protocol SDK v1.8.0 and its runtim
 
 Git is invoked as a separately installed executable and is not bundled. Git's own licensing remains applicable to that installation.
 
-GitHub Actions used by the repository are external workflow dependencies, not code incorporated into the Workcopy executable. Their immutable revisions are recorded in the workflow files. No third-party fonts, images or branding assets are distributed.
+GitHub Actions used by the repository are external workflow dependencies, not code incorporated into the ParaGit executable. Their immutable revisions are recorded in the workflow files. No third-party fonts, images or branding assets are distributed.

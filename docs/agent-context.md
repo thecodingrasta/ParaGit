@@ -2,7 +2,7 @@
 
 A lane is built from a Git commit, so it contains what is committed. The files that guide an agent are often not committed: `.kiro/steering`, `.claude/agents`, a personal `CLAUDE.md`, prompts, skills, notes. Without them an agent in a lane works without the project's rules.
 
-Workcopy gives every lane a private copy of those instruction files, chosen so the lane stays lean and nothing sensitive travels with it.
+ParaGit gives every lane a private copy of those instruction files, chosen so the lane stays lean and nothing sensitive travels with it.
 
 ## What is copied
 
@@ -22,11 +22,11 @@ Text that guides an agent, from a catalogue of known tools plus any paths you ad
 | Continue, Copilot, Amazon Q, Junie, Augment, Trae, OpenHands, OpenCode | their rules, instructions, prompts and agents directories |
 | Crush, Warp, Goose, Zed, Replit | `CRUSH.md`; `WARP.md`; `.goosehints`; `.rules`; `replit.md` |
 
-`workcopy agent-context` prints the exact list for your repository. The catalogue reflects conventions known in November 2026; a tool it does not know is reported as a *candidate*, never copied silently.
+`paragit agent-context` prints the exact list for your repository. The catalogue reflects conventions known in November 2026; a tool it does not know is reported as a *candidate*, never copied silently.
 
 ## Which agent a lane serves
 
-A lane does not need every tool's files. A Kiro session wants `.kiro/steering`, not `.cursor/rules`. `WORKCOPY_AGENTS` chooses, and the tool-neutral files (`AGENTS.md` and kin) are always included:
+A lane does not need every tool's files. A Kiro session wants `.kiro/steering`, not `.cursor/rules`. `PARAGIT_AGENTS` chooses, and the tool-neutral files (`AGENTS.md` and kin) are always included:
 
 | Value | Meaning |
 | --- | --- |
@@ -34,13 +34,13 @@ A lane does not need every tool's files. A Kiro session wants `.kiro/steering`, 
 | `all` | Every tool in the catalogue. |
 | tool keys | `kiro`, `claude`, `codex` (also OpenAI and ChatGPT), `gemini`, `antigravity`, `cursor`, `windsurf`, `cline`, `roo`, `kilo`, `continue`, `copilot`, `amazonq`, `junie`, `augment`, `trae`, `openhands`, `opencode`, `crush`, `warp`, `goose`, `zed`, `replit`; separate several with `;` or `,`. `auto;kiro` means "the calling client, plus Kiro". |
 
-Per lane: `workcopy create NAME --agent kiro,codex`, or the `agents` argument of `workcopy_create` over MCP. The choice is recorded in the lane, so `sync` and `agent-context --refresh` keep serving the same tools; `agent-context NAME --refresh --agent claude` (MCP: `workcopy_refresh_context` with `agents`) moves a lane to another tool, removing untouched copies of the old one. A lane created before this existed keeps every tool. The report says which tools a lane serves and why, and lists known tools that have files in the checkout but are not served, so a missing rule file is explained.
+Per lane: `paragit create NAME --agent kiro,codex`, or the `agents` argument of `paragit_create` over MCP. The choice is recorded in the lane, so `sync` and `agent-context --refresh` keep serving the same tools; `agent-context NAME --refresh --agent claude` (MCP: `paragit_refresh_context` with `agents`) moves a lane to another tool, removing untouched copies of the old one. A lane created before this existed keeps every tool. The report says which tools a lane serves and why, and lists known tools that have files in the checkout but are not served, so a missing rule file is explained.
 
-Precedence: an explicit request for the lane, then the owner's `WORKCOPY_AGENTS`, then (for `auto`) the calling MCP client.
+Precedence: an explicit request for the lane, then the owner's `PARAGIT_AGENTS`, then (for `auto`) the calling MCP client.
 
 ### How the MCP client is recognised
 
-An MCP client names itself in its `initialize` request (`clientInfo.name`). Workcopy matches that name case-insensitively against fragments for each tool, so version suffixes do not matter: `claude-code` and `Claude Desktop` select `claude`; `codex-mcp-client`, `openai` and `chatgpt` select `codex`; `gemini-cli-mcp-client` selects `gemini`; `cursor-vscode` selects `cursor`; `Visual Studio Code` and `copilot` select `copilot`; `Roo Code` selects `roo`; `Cline`, `opencode`, `kiro` (and `Kiro CLI`), `windsurf`, `antigravity`, `junie`, `goose`, `zed` and the rest by name. Short names must begin a word, so `optimized-agent` does not match `zed`. Of these names, Gemini CLI and Roo Code were read from their source; the others are the forms the products document or report, so a client that announces something unexpected falls back to including every tool and can always be told explicitly with `agents`. The name a client sent is shown as `client` in `workcopy_bootstrap` and `workcopy_agent_context`.
+An MCP client names itself in its `initialize` request (`clientInfo.name`). ParaGit matches that name case-insensitively against fragments for each tool, so version suffixes do not matter: `claude-code` and `Claude Desktop` select `claude`; `codex-mcp-client`, `openai` and `chatgpt` select `codex`; `gemini-cli-mcp-client` selects `gemini`; `cursor-vscode` selects `cursor`; `Visual Studio Code` and `copilot` select `copilot`; `Roo Code` selects `roo`; `Cline`, `opencode`, `kiro` (and `Kiro CLI`), `windsurf`, `antigravity`, `junie`, `goose`, `zed` and the rest by name. Short names must begin a word, so `optimized-agent` does not match `zed`. Of these names, Gemini CLI and Roo Code were read from their source; the others are the forms the products document or report, so a client that announces something unexpected falls back to including every tool and can always be told explicitly with `agents`. The name a client sent is shown as `client` in `paragit_bootstrap` and `paragit_agent_context`.
 
 The calling process is not inspected. A server cannot reliably tell which program started it (a Windows editor launching `wsl.exe`, a wrapper script, a container), whereas the protocol's own client name is exact and portable.
 
@@ -62,13 +62,13 @@ Some agents cannot work without a tool's configuration, for example an MCP serve
 
 ```ini
 # configuration files to copy into every lane (patterns need a literal first directory)
-WORKCOPY_AGENT_CONTEXT_CONFIG=.kiro/settings/mcp.json;.mytool/*.toml
+PARAGIT_AGENT_CONTEXT_CONFIG=.kiro/settings/mcp.json;.mytool/*.toml
 # exact files you accept may hold credentials, copied without the credential scan
-WORKCOPY_AGENT_CONTEXT_SECRETS=.mytool/.env
+PARAGIT_AGENT_CONTEXT_SECRETS=.mytool/.env
 ```
 
-- `WORKCOPY_AGENT_CONTEXT_CONFIG` copies settings and MCP definition files (`.json`, `.toml`, `.yaml`, `.ini`, `.cfg`, `.conf` and similar). A file whose name or content looks like a credential is still refused, with the reason, and the reason names `WORKCOPY_AGENT_CONTEXT_SECRETS` as the way to override it for that one file.
-- `WORKCOPY_AGENT_CONTEXT_SECRETS` names **exact files** (wildcards are rejected). Use it when a tool's config holds a token your agent needs. The copy is marked `sensitive` in every report and in the lane's manifest, and the content is not scanned. The file is still bounded by the size limits and must be text.
+- `PARAGIT_AGENT_CONTEXT_CONFIG` copies settings and MCP definition files (`.json`, `.toml`, `.yaml`, `.ini`, `.cfg`, `.conf` and similar). A file whose name or content looks like a credential is still refused, with the reason, and the reason names `PARAGIT_AGENT_CONTEXT_SECRETS` as the way to override it for that one file.
+- `PARAGIT_AGENT_CONTEXT_SECRETS` names **exact files** (wildcards are rejected). Use it when a tool's config holds a token your agent needs. The copy is marked `sensitive` in every report and in the lane's manifest, and the content is not scanned. The file is still bounded by the size limits and must be text.
 - Both accept only paths inside the repository. Keys, keystores and credential stores stay refused whatever you list. The copy lives in the lane directory, readable by anything that can read that directory, so only list a file you are willing to hand the agent.
 - These copies obey the same contract as instruction files: not in `status`, reviews or commits, discarded by `destroy` without `--force`, refreshed on `sync`, an edited copy kept. Configuration outside the repository (for example under your home directory) is not copied; point the tool at it with the tool's own settings, or keep a copy inside the repository's untracked area.
 
@@ -83,8 +83,8 @@ A copy lives in the lane but is not part of its work:
 ## Staying in sync with the main checkout
 
 - A new lane takes the current files.
-- `workcopy agent-context NAME --refresh` (MCP: `workcopy_refresh_context`) updates an existing lane: new files are added, changed files are replaced, files deleted in the main checkout are removed.
-- `sync` does this automatically (`WORKCOPY_AGENT_CONTEXT_REFRESH_ON_SYNC=off` stops it).
+- `paragit agent-context NAME --refresh` (MCP: `paragit_refresh_context`) updates an existing lane: new files are added, changed files are replaced, files deleted in the main checkout are removed.
+- `sync` does this automatically (`PARAGIT_AGENT_CONTEXT_REFRESH_ON_SYNC=off` stops it).
 - A copy that was **edited in the lane**, or **deleted** there, is left alone and reported. A different local file at the same path is never overwritten.
 
 ## Configure it once
@@ -93,17 +93,17 @@ Everything is in the [settings file](settings.md), so one change applies to ever
 
 ```ini
 # serve particular agents (otherwise the calling MCP client decides)
-WORKCOPY_AGENTS=kiro,codex
-# add a tool Workcopy does not know, or a project folder of agent notes
-WORKCOPY_AGENT_CONTEXT_INCLUDE=.newtool/rules/**;docs/agents/**
+PARAGIT_AGENTS=kiro,codex
+# add a tool ParaGit does not know, or a project folder of agent notes
+PARAGIT_AGENT_CONTEXT_INCLUDE=.newtool/rules/**;docs/agents/**
 # keep something out
-WORKCOPY_AGENT_CONTEXT_EXCLUDE=.kiro/specs/**
+PARAGIT_AGENT_CONTEXT_EXCLUDE=.kiro/specs/**
 # or tune the limits / switch it off
-WORKCOPY_AGENT_CONTEXT_MAX_FILE_KIB=128
-WORKCOPY_AGENT_CONTEXT=off
+PARAGIT_AGENT_CONTEXT_MAX_FILE_KIB=128
+PARAGIT_AGENT_CONTEXT=off
 ```
 
-`workcopy agent-context` shows what a new lane would receive, what was refused and why, the candidates, and the settings file to edit. The MCP server shows the same through `workcopy_bootstrap` (a short summary) and `workcopy_agent_context` (the full plan), and its guide tells agents what to do when something that should guide them is missing: ask the owner to add the path to `WORKCOPY_AGENT_CONTEXT_INCLUDE`. Agents cannot change the settings through MCP, and no tool argument can copy configuration.
+`paragit agent-context` shows what a new lane would receive, what was refused and why, the candidates, and the settings file to edit. The MCP server shows the same through `paragit_bootstrap` (a short summary) and `paragit_agent_context` (the full plan), and its guide tells agents what to do when something that should guide them is missing: ask the owner to add the path to `PARAGIT_AGENT_CONTEXT_INCLUDE`. Agents cannot change the settings through MCP, and no tool argument can copy configuration.
 
 Dependency folders and other large directories are not agent context; use `share` for those.
 

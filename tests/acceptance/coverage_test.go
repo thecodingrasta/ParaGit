@@ -24,7 +24,7 @@ func recordCommand(arguments ...string) {
 	}
 }
 
-var helpCommand = regexp.MustCompile(`(?m)^\s+workcopy ([a-z][a-z-]*)\b`)
+var helpCommand = regexp.MustCompile(`(?m)^\s+paragit ([a-z][a-z-]*)\b`)
 
 // shippedCommands reads the command list from the binary's own help.
 func shippedCommands() ([]string, error) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // crlfRepository has two projects; every .cs and .sln file is CRLF in a checkout.
@@ -172,7 +172,7 @@ func TestSolutionFilterFromACRLFSolution(t *testing.T) {
 		t.Fatal("generating a filter must not rewrite the solution")
 	}
 	if status, statusErr := e.Status(ctx, "task"); statusErr != nil || len(status.Changes) != 0 {
-		t.Fatalf("the filter lives under .workcopy and is not a change: %+v %v", status.Changes, statusErr)
+		t.Fatalf("the filter lives under .paragit and is not a change: %+v %v", status.Changes, statusErr)
 	}
 }
 

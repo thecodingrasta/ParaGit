@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/fsops"
+	"paragit/internal/fsops"
 )
 
 // WC-022: the Windows build is driven from WSL with the /mnt/<drive> paths the
@@ -58,17 +58,17 @@ func TestWindowsBuildTakesAndAnswersInWSLSpelling(t *testing.T) {
 	if got := laneReport(t, r.Parent, nil, 0, "path", "task", "--repo", wslRepo, "--root", wslRoot, "--path-style", "windows").Workspace.Path; got != native {
 		t.Errorf("--path-style windows: %q", got)
 	}
-	env := []string{"WORKCOPY_PATH_STYLE=wsl"}
+	env := []string{"PARAGIT_PATH_STYLE=wsl"}
 	if got := laneReport(t, r.Parent, env, 0, "path", "task", "--repo", r.Path, "--root", filepath.Join(r.Parent, "lanes")).Workspace.Path; got != wslRoot+"/task" {
-		t.Errorf("WORKCOPY_PATH_STYLE=wsl: %q", got)
+		t.Errorf("PARAGIT_PATH_STYLE=wsl: %q", got)
 	}
 
 	// A settings value in WSL spelling is understood and shapes the answer.
 	settings := filepath.Join(r.Parent, "settings.env")
-	if err := os.WriteFile(settings, []byte("WORKCOPY_ROOT="+wslRoot+"\n"), 0600); err != nil {
+	if err := os.WriteFile(settings, []byte("PARAGIT_ROOT="+wslRoot+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := laneReport(t, r.Path, []string{"WORKCOPY_SETTINGS=" + settings}, 0, "path", "task").Workspace.Path; got != wslRoot+"/task" {
+	if got := laneReport(t, r.Path, []string{"PARAGIT_SETTINGS=" + settings}, 0, "path", "task").Workspace.Path; got != wslRoot+"/task" {
 		t.Errorf("a settings file written with /mnt paths: %q", got)
 	}
 }

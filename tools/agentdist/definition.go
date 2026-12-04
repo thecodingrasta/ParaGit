@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const defaultDefinitionPath = "agent-distribution/workcopy/agentdist.json"
+const defaultDefinitionPath = "agent-distribution/paragit/agentdist.json"
 
 var distributionVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([a-z]+)?(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$`)
 var targetIDPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)

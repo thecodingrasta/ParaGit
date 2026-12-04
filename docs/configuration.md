@@ -1,6 +1,6 @@
 # Configuration
 
-Workcopy reads `.workcopy.json` from the selected committed snapshot. An uncommitted edit in the main checkout is not configuration for a new lane. `--config FILE` explicitly reads a local file instead.
+ParaGit reads `.paragit.json` from the selected committed snapshot. An uncommitted edit in the main checkout is not configuration for a new lane. `--config FILE` explicitly reads a local file instead.
 
 Schema version 1 uses strict JSON. Unknown properties, duplicate keys, invalid UTF-8, multiple JSON documents and a missing schema version are rejected. There is no executable configuration, environment substitution or `.env` file.
 
@@ -53,7 +53,7 @@ An owner-supplied configuration (`create --config FILE`, or the MCP server's `--
 { "schemaVersion": 1, "destroy": { "discard": ["**/bin/**", "**/obj/**", ".vs/**"] } }
 ```
 
-This applies only to files that are not tracked source, so an edit to a tracked file under a `bin` directory still blocks deletion. A committed `.workcopy.json` cannot grant it (a repository must not decide what is safe to throw away), and Workcopy says so when it ignores one. Patterns that match everything (`**`, `*`, `.`) or are absolute or contain `..` are rejected.
+This applies only to files that are not tracked source, so an edit to a tracked file under a `bin` directory still blocks deletion. A committed `.paragit.json` cannot grant it (a repository must not decide what is safe to throw away), and ParaGit says so when it ignores one. Patterns that match everything (`**`, `*`, `.`) or are absolute or contain `..` are rejected.
 
 ## Discovery
 
@@ -71,7 +71,7 @@ Conditional .NET references are conservatively included where detected. Expressi
 
 Literal references outside the repository produce warnings and are never followed/copied. They do not block discovery of independent projects. Projects requiring them still need an explicit isolated dependency arrangement or configured package mode before building.
 
-The [JSON schema](../schema/workcopy.schema.json) describes configuration fields. The [examples](../examples/README.md) include a 25-project repository with a ten-project daily profile.
+The [JSON schema](../schema/paragit.schema.json) describes configuration fields. The [examples](../examples/README.md) include a 25-project repository with a ten-project daily profile.
 
 ### Cleaning up build output
 
@@ -81,7 +81,7 @@ An owner-supplied configuration (`create --config FILE`, or the MCP server's `--
 { "schemaVersion": 1, "destroy": { "discard": ["**/bin/**", "**/obj/**", ".vs/**"] } }
 ```
 
-This applies only to files that are not tracked source, so an edit to a tracked file under a `bin` directory still blocks deletion. A committed `.workcopy.json` cannot grant it (a repository must not decide what is safe to throw away), and Workcopy says so when it ignores one. Patterns that match everything (`**`, `*`, `.`) or are absolute or contain `..` are rejected.
+This applies only to files that are not tracked source, so an edit to a tracked file under a `bin` directory still blocks deletion. A committed `.paragit.json` cannot grant it (a repository must not decide what is safe to throw away), and ParaGit says so when it ignores one. Patterns that match everything (`**`, `*`, `.`) or are absolute or contain `..` are rejected.
 
 ## Discovery warnings and case-sensitive repositories
 

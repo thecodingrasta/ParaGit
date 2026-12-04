@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
 )
 
 func sha(data []byte) string { s := sha256.Sum256(data); return hex.EncodeToString(s[:]) }
@@ -119,7 +119,7 @@ func TestStreamRefusesAboveTheHardLimitWithAnActionableMessage(t *testing.T) {
 	reader, _ := repository.Reader(context.Background())
 	defer reader.Close()
 	_, err := reader.Stream(ids["f"], io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "WORKCOPY_MAX_FILE_MIB") {
+	if err == nil || !strings.Contains(err.Error(), "PARAGIT_MAX_FILE_MIB") {
 		t.Fatalf("the refusal must name the setting that changes it: %v", err)
 	}
 }

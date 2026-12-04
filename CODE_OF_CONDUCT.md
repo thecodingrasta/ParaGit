@@ -4,7 +4,7 @@
 
 We want this project to be useful, welcoming and respectful for everyone.
 
-Workcopy helps developers and AI agents work independently in selected source lanes from one Git repository, then prepares separate reviews for human-controlled integration.
+ParaGit helps developers and AI agents work independently in selected source lanes from one Git repository, then prepares separate reviews for human-controlled integration.
 
 Everyone participating in this project is expected to communicate with patience, respect and good faith.
 

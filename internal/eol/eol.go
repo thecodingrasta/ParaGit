@@ -1,6 +1,6 @@
 // Package eol mirrors Git's line-ending rules (core.autocrlf, core.eol and the
 // text, eol and crlf attributes) so a lane can use the same working-tree form
-// as the repository's own checkout while Workcopy hashes, compares and merges
+// as the repository's own checkout while ParaGit hashes, compares and merges
 // the normalised (LF) form that Git stores.
 //
 // The rules are a port of Git's convert.c decision table, limited to line

@@ -1,23 +1,23 @@
 {
-  "name": "workcopy-tools",
+  "name": "paragit-tools",
   "owner": {
-    "name": "Workcopy maintainers"
+    "name": "ParaGit maintainers"
   },
   "metadata": {
-    "description": "Workcopy agent plugins and skills."
+    "description": "ParaGit agent plugins and skills."
   },
   "plugins": [
     {
-      "name": "workcopy",
-      "source": "agent-distribution/workcopy/adapters/cursor",
+      "name": "paragit",
+      "source": "agent-distribution/paragit/adapters/cursor",
       "description": "Manage explicitly scoped, Git-free development lanes and prepare changes for human review.",
       "author": {
-        "name": "Workcopy maintainers"
+        "name": "ParaGit maintainers"
       },
-      "homepage": "https://github.com/thecodingrasta/Workcopy",
-      "repository": "https://github.com/thecodingrasta/Workcopy",
+      "homepage": "https://github.com/thecodingrasta/ParaGit",
+      "repository": "https://github.com/thecodingrasta/ParaGit",
       "license": "GPL-3.0-or-later",
-      "keywords": ["workcopy", "MCP", "agent skills", "human review"],
+      "keywords": ["paragit", "MCP", "agent skills", "human review"],
       "category": "Developer tools"
     }
   ]

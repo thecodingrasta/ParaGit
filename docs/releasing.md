@@ -17,9 +17,9 @@ go run ./tools/dev package "$tag"
 
 Set `tag` to the reviewed release tag. Full release packaging checks its version against the Git-source plugin manifests before writing any outputs. The developer and CI option `--native` packages only the current OS/architecture and can use a temporary candidate version. Packaging requires the pinned patched Go release (1.27.4 or newer). See the [version and rollback rules](AGENT_PLUGIN_PUBLICATION.md#version-and-rollback-rules) when updating the plugin version.
 
-The task produces six directly runnable per-platform binaries, a matching `_source.tar.gz` archive, and `dist/SHA256SUMS`. It also produces the agent plugin ZIPs and `dist/AGENT_PLUGIN_SHA256SUMS`. Binary names are `workcopy_<version>_<os>_<arch>` with `.exe` on Windows. The source archive includes public source, build scripts, pinned vendored module source and compiler information. Vendoring happens in a private disposable copy. Use an approved cache for offline builds.
+The task produces six directly runnable per-platform binaries, a matching `_source.tar.gz` archive, and `dist/SHA256SUMS`. It also produces the agent plugin ZIPs and `dist/AGENT_PLUGIN_SHA256SUMS`. Binary names are `paragit_<version>_<os>_<arch>` with `.exe` on Windows. The source archive includes public source, build scripts, pinned vendored module source and compiler information. Vendoring happens in a private disposable copy. Use an approved cache for offline builds.
 
-All binary downloads retain Workcopy's GPL notice through the corresponding source release. Publish the source archive and checksums alongside the bare binaries. Never substitute a source archive from another commit. The source archive rebuilds with `-mod=vendor`; its `BUILDINFO.txt` records the version and command.
+All binary downloads retain ParaGit's GPL notice through the corresponding source release. Publish the source archive and checksums alongside the bare binaries. Never substitute a source archive from another commit. The source archive rebuilds with `-mod=vendor`; its `BUILDINFO.txt` records the version and command.
 
 Cross-build success does not certify target runtime behaviour. Download candidate binaries directly, verify checksums, make non-Windows files executable where required, and exercise `version`, `doctor`, help and representative workflows on native hosts. Do not suppress a platform failure or replace a shared link with a copy.
 
@@ -33,7 +33,7 @@ The first push to `main` or `master` triggers native CI and temporary native dow
 
 Create and push a reviewed version tag yourself. From Actions, select **Draft release**, select that same tag as the workflow ref, and enter its version. The workflow rejects a tag that differs from the checked-out commit, validates natively, packages all targets, verifies extracted binaries on six native runners and opens a draft. Unavailable runners block the workflow. It never creates a tag or publishes a draft automatically.
 
-Versions containing a hyphen create prerelease drafts. Review native results, architecture coverage, vulnerability scan, licence/source bundles, checksums and release notes. Publish the draft yourself only after these checks pass. Durable public downloads appear in [Releases](https://github.com/thecodingrasta/workcopy/releases).
+Versions containing a hyphen create prerelease drafts. Review native results, architecture coverage, vulnerability scan, licence/source bundles, checksums and release notes. Publish the draft yourself only after these checks pass. Durable public downloads appear in [Releases](https://github.com/thecodingrasta/paragit/releases).
 
 ## Repository settings
 

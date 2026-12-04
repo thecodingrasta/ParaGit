@@ -1,8 +1,8 @@
 # T3 Code
 
-**Expected format:** T3 Code uses ACP/provider integrations and does not define a Workcopy-specific plugin, skill or MCP package interface. The selected underlying provider determines which skills and tools are available.
+**Expected format:** T3 Code uses ACP/provider integrations and does not define a ParaGit-specific plugin, skill or MCP package interface. The selected underlying provider determines which skills and tools are available.
 
-**Workcopy source:** No T3-specific package is supplied. Configure Workcopy through the selected provider's supported MCP and skill mechanism, as described in that provider's page.
+**ParaGit source:** No T3-specific package is supplied. Configure ParaGit through the selected provider's supported MCP and skill mechanism, as described in that provider's page.
 
 **Gap:** No T3-native implementation is expected. Validate the selected provider integration inside T3's execution environment before claiming that combination works. No T3 application acceptance is recorded.
 

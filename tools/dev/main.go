@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-const outputMarker = "Workcopy build outputs\n"
+const outputMarker = "ParaGit build outputs\n"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -37,8 +37,8 @@ func run(ctx context.Context, arguments []string) error {
 	}
 	module, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	moduleLine := strings.TrimSuffix(strings.SplitN(string(module), "\n", 2)[0], "\r")
-	if err != nil || moduleLine != "module workcopy" {
-		return fmt.Errorf("run this command from the Workcopy source root")
+	if err != nil || moduleLine != "module paragit" {
+		return fmt.Errorf("run this command from the ParaGit source root")
 	}
 	if arguments[0] != "package" && len(arguments) != 1 {
 		return fmt.Errorf("%s takes no arguments", arguments[0])
@@ -59,7 +59,7 @@ func run(ctx context.Context, arguments []string) error {
 		if err = prerequisites(ctx); err != nil {
 			return err
 		}
-		return command(ctx, nil, "go", "install", "-trimpath", "-buildvcs=false", "./cmd/workcopy")
+		return command(ctx, nil, "go", "install", "-trimpath", "-buildvcs=false", "./cmd/paragit")
 	case "validate":
 		if err = prerequisites(ctx); err != nil {
 			return err
@@ -111,7 +111,7 @@ func prepareTestEnvironment() error {
 		return nil
 	}
 	candidates := []string{}
-	if override := os.Getenv("WORKCOPY_TEST_TEMP"); override != "" {
+	if override := os.Getenv("PARAGIT_TEST_TEMP"); override != "" {
 		candidates = append(candidates, override)
 	}
 	if runtime.GOOS == "windows" {
@@ -140,7 +140,7 @@ func prepareTestEnvironment() error {
 		fmt.Printf("Using safe test temporary directory outside Git checkouts: %s\n", candidate)
 		return nil
 	}
-	return fmt.Errorf("test temporary directory %q is inside a Git checkout; set WORKCOPY_TEST_TEMP to an existing local directory outside every Git checkout", current)
+	return fmt.Errorf("test temporary directory %q is inside a Git checkout; set PARAGIT_TEST_TEMP to an existing local directory outside every Git checkout", current)
 }
 
 func isGitCheckoutPath(directory string) bool {
@@ -189,9 +189,9 @@ func modernGo(version string) bool {
 }
 func binaryName(goos string) string {
 	if goos == "windows" {
-		return "workcopy.exe"
+		return "paragit.exe"
 	}
-	return "workcopy"
+	return "paragit"
 }
 func prepareDist(root string) error {
 	directory := filepath.Join(root, "dist")
@@ -205,7 +205,7 @@ func prepareDist(root string) error {
 	} else if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("dist must be a real directory")
 	}
-	marker := filepath.Join(directory, ".workcopy-build")
+	marker := filepath.Join(directory, ".paragit-build")
 	if info, err = os.Lstat(marker); err == nil {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("invalid output ownership marker")
@@ -237,7 +237,7 @@ func build(ctx context.Context, root, goos, goarch, version, name string) error 
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	temporary, err := os.CreateTemp(filepath.Join(root, "dist"), ".workcopy-build-*")
+	temporary, err := os.CreateTemp(filepath.Join(root, "dist"), ".paragit-build-*")
 	if err != nil {
 		return err
 	}
@@ -251,7 +251,7 @@ func build(ctx context.Context, root, goos, goarch, version, name string) error 
 		}
 	}
 	environment = append(environment, "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
-	if err = command(ctx, environment, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-X workcopy/internal/cli.Version="+version, "-o", temporary.Name(), "./cmd/workcopy"); err != nil {
+	if err = command(ctx, environment, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-X paragit/internal/cli.Version="+version, "-o", temporary.Name(), "./cmd/paragit"); err != nil {
 		return err
 	}
 	return os.Rename(temporary.Name(), destination)
@@ -313,7 +313,7 @@ func clean(root string) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.Type().IsRegular() || !(name == ".workcopy-build" || name == "workcopy" || name == "workcopy.exe" || name == "SHA256SUMS" || name == "AGENT_PLUGIN_SHA256SUMS" || assetName.MatchString(name) || sourceAssetName.MatchString(name) || agentPluginAssetName.MatchString(name)) {
+		if !entry.Type().IsRegular() || !(name == ".paragit-build" || name == "paragit" || name == "paragit.exe" || name == "SHA256SUMS" || name == "AGENT_PLUGIN_SHA256SUMS" || assetName.MatchString(name) || sourceAssetName.MatchString(name) || agentPluginAssetName.MatchString(name)) {
 			return fmt.Errorf("refusing to remove unrecognized build output %q", name)
 		}
 	}

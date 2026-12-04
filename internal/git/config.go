@@ -9,14 +9,14 @@ import (
 	"runtime"
 	"strings"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 // ExecutableEnvironment names the variable that selects the Git program.
-// Without it Workcopy uses the first "git" on PATH.
-const ExecutableEnvironment = "WORKCOPY_GIT"
+// Without it ParaGit uses the first "git" on PATH.
+const ExecutableEnvironment = "PARAGIT_GIT"
 
-// Executable resolves the Git program every Workcopy process uses. The
+// Executable resolves the Git program every ParaGit process uses. The
 // override exists for hybrid setups such as WSL, where the first git on PATH
 // may not be the one that matches the checkout's owner.
 func Executable() (string, error) {
@@ -35,7 +35,7 @@ func Executable() (string, error) {
 }
 
 // CheckoutConfig is the subset of the user's Git configuration that decides
-// how Git writes a working tree. Workcopy's own commands force neutral values
+// how Git writes a working tree. ParaGit's own commands force neutral values
 // for these keys, so they are read separately and only used to mirror the
 // checkout the owner would get from git itself.
 type CheckoutConfig struct {
@@ -48,7 +48,7 @@ type CheckoutConfig struct {
 }
 
 // CheckoutConfig reads the effective configuration for this repository,
-// including system and global files that Workcopy's operational commands
+// including system and global files that ParaGit's operational commands
 // deliberately ignore.
 func (r *Repository) CheckoutConfig(ctx context.Context) (CheckoutConfig, error) {
 	result := CheckoutConfig{AutoCRLF: "false", EOL: "native", FileMode: true}
@@ -119,7 +119,7 @@ func userEnvironment() []string {
 // NativeCRLF reports whether Git's "native" line ending is CRLF for the Git
 // program in use, which is true for Windows builds of Git. It is judged by the
 // program rather than the host because a Linux process may be told to run
-// git.exe through WORKCOPY_GIT.
+// git.exe through PARAGIT_GIT.
 func (r *Repository) NativeCRLF() bool {
 	return runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(r.Executable), ".exe")
 }

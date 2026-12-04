@@ -103,7 +103,7 @@ func TestFileAlsoLinkedOutsideTheTreeIsSharedNotReclaimable(t *testing.T) {
 	}
 }
 
-// linkDirectory links name to target the way Workcopy's share does: a junction
+// linkDirectory links name to target the way ParaGit's share does: a junction
 // on Windows (no privilege needed) and a symbolic link elsewhere.
 func linkDirectory(t *testing.T, name, target string) {
 	t.Helper()

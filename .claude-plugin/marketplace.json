@@ -1,13 +1,13 @@
 {
-  "name": "workcopy-tools",
-  "description": "Workcopy agent plugins and skills.",
+  "name": "paragit-tools",
+  "description": "ParaGit agent plugins and skills.",
   "owner": {
-    "name": "Workcopy maintainers"
+    "name": "ParaGit maintainers"
   },
   "plugins": [
     {
-      "name": "workcopy",
-      "source": "./agent-distribution/workcopy/adapters/claude-code",
+      "name": "paragit",
+      "source": "./agent-distribution/paragit/adapters/claude-code",
       "description": "Manage explicitly scoped, Git-free development lanes and prepare changes for human review."
     }
   ]

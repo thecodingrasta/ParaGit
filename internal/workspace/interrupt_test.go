@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 func wideRepository(t *testing.T, files int) *testutil.Repository {
@@ -121,7 +121,7 @@ func TestInterruptedCreationRecoversToACleanLane(t *testing.T) {
 
 // The pool must give the same result as strictly sequential operation.
 func TestBulkOperationsAreIdenticalWithOneWorker(t *testing.T) {
-	t.Setenv("WORKCOPY_IO_WORKERS", "1")
+	t.Setenv("PARAGIT_IO_WORKERS", "1")
 	r := wideRepository(t, 48)
 	ctx := context.Background()
 	e, err := New(ctx, r.Path, filepath.Join(r.Parent, "lanes"))

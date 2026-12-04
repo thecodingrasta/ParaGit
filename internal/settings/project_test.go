@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
 )
 
 func absolute(t *testing.T, name string) string {
@@ -21,7 +21,7 @@ func absolute(t *testing.T, name string) string {
 func TestProjectFileSitsBetweenTheUserFileAndTheEnvironment(t *testing.T) {
 	user, project, environment, flag := absolute(t, "user"), absolute(t, "project"), absolute(t, "env"), absolute(t, "flag")
 	file := filepath.Join(absolute(t, "repo.git"), ProjectFileName)
-	body := []byte("WORKCOPY_ROOT=" + project + "\nWORKCOPY_AGENT_CONTEXT_MAX_FILES=50\n")
+	body := []byte("PARAGIT_ROOT=" + project + "\nPARAGIT_AGENT_CONTEXT_MAX_FILES=50\n")
 
 	cases := []struct {
 		name  string
@@ -31,11 +31,11 @@ func TestProjectFileSitsBetweenTheUserFileAndTheEnvironment(t *testing.T) {
 		from  string
 	}{
 		{"project beats the user file", nil, nil, project, "project"},
-		{"environment beats the project file", map[string]string{"WORKCOPY_ROOT": environment}, nil, environment, "environment"},
-		{"a flag beats everything", map[string]string{"WORKCOPY_ROOT": environment}, map[string][]string{Root: {flag}}, flag, "flag"},
+		{"environment beats the project file", map[string]string{"PARAGIT_ROOT": environment}, nil, environment, "environment"},
+		{"a flag beats everything", map[string]string{"PARAGIT_ROOT": environment}, map[string][]string{Root: {flag}}, flag, "flag"},
 	}
 	for _, c := range cases {
-		base := load(t, "WORKCOPY_ROOT="+user+"\n", c.env, c.flags)
+		base := load(t, "PARAGIT_ROOT="+user+"\n", c.env, c.flags)
 		layered, err := base.WithProject(file, body)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
@@ -55,7 +55,7 @@ func TestProjectFileSitsBetweenTheUserFileAndTheEnvironment(t *testing.T) {
 		}
 	}
 	// Absent from the project file, a key keeps the lower layer's value.
-	base := load(t, "WORKCOPY_ROOT="+user+"\nWORKCOPY_AGENT_CONTEXT_MAX_TOTAL_KIB=111\n", nil, nil)
+	base := load(t, "PARAGIT_ROOT="+user+"\nPARAGIT_AGENT_CONTEXT_MAX_TOTAL_KIB=111\n", nil, nil)
 	layered, err := base.WithProject(file, body)
 	if err != nil || layered.Int(AgentContextMaxKiB) != 111 || layered.Entry(AgentContextMaxKiB).Source != "file" {
 		t.Fatalf("untouched keys must pass through: %v %+v", err, layered.Entry(AgentContextMaxKiB))
@@ -64,17 +64,17 @@ func TestProjectFileSitsBetweenTheUserFileAndTheEnvironment(t *testing.T) {
 
 func TestProjectFileRefusesWhatOnlyTheUserMaySet(t *testing.T) {
 	file := filepath.Join(absolute(t, "repo.git"), ProjectFileName)
-	base := load(t, "WORKCOPY_TOOL_TIMEOUT=5m\n", nil, nil)
+	base := load(t, "PARAGIT_TOOL_TIMEOUT=5m\n", nil, nil)
 	for name, body := range map[string]string{
-		"git program":     "WORKCOPY_GIT=/bin/true",
-		"share targets":   "WORKCOPY_ALLOW_SHARE_TARGET=/tmp",
-		"mcp limit":       "WORKCOPY_MAX_LANES=1",
-		"output form":     "WORKCOPY_JSON=on",
-		"relative root":   "WORKCOPY_ROOT=lanes",
-		"relative config": "WORKCOPY_CONFIG=../owner.json",
-		"unknown key":     "WORKCOPY_NOT_A_SETTING=1",
-		"bad number":      "WORKCOPY_IO_WORKERS=many",
-		"out of range":    "WORKCOPY_AGENT_CONTEXT_MAX_FILES=0",
+		"git program":     "PARAGIT_GIT=/bin/true",
+		"share targets":   "PARAGIT_ALLOW_SHARE_TARGET=/tmp",
+		"mcp limit":       "PARAGIT_MAX_LANES=1",
+		"output form":     "PARAGIT_JSON=on",
+		"relative root":   "PARAGIT_ROOT=lanes",
+		"relative config": "PARAGIT_CONFIG=../owner.json",
+		"unknown key":     "PARAGIT_NOT_A_SETTING=1",
+		"bad number":      "PARAGIT_IO_WORKERS=many",
+		"out of range":    "PARAGIT_AGENT_CONTEXT_MAX_FILES=0",
 		"not a setting":   "this is not KEY=VALUE\nnor this",
 	} {
 		_, err := base.WithProject(file, []byte(body))
@@ -83,8 +83,8 @@ func TestProjectFileRefusesWhatOnlyTheUserMaySet(t *testing.T) {
 			t.Errorf("%s: want invalid-settings-file naming the file, got %v", name, err)
 		}
 	}
-	// Keys other tools put in a shared dotenv file are not Workcopy's business.
-	if _, err := base.WithProject(file, []byte("PATH_SOMETHING=1\n# a comment\n\nWORKCOPY_IO_WORKERS=2\n")); err != nil {
+	// Keys other tools put in a shared dotenv file are not ParaGit's business.
+	if _, err := base.WithProject(file, []byte("PATH_SOMETHING=1\n# a comment\n\nPARAGIT_IO_WORKERS=2\n")); err != nil {
 		t.Errorf("foreign keys and comments must be ignored: %v", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestPathSettingsAcceptEitherSpelling(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("the Windows build translates /mnt/<drive>; the Linux direction needs WSL and is covered by the interop tests")
 	}
-	r := load(t, "WORKCOPY_ROOT=/mnt/c/lanes\n", nil, nil)
+	r := load(t, "PARAGIT_ROOT=/mnt/c/lanes\n", nil, nil)
 	if got := r.String(Root); got != `C:\lanes` {
 		t.Errorf("root = %q, want C:\\lanes", got)
 	}
@@ -134,10 +134,10 @@ func TestPathSettingsAcceptEitherSpelling(t *testing.T) {
 		t.Error("the spelling the user chose must be remembered for the answers")
 	}
 	if _, err := Load(func() Inputs {
-		in := inputs("WORKCOPY_ROOT=/home/me/lanes\n", nil, nil)
+		in := inputs("PARAGIT_ROOT=/home/me/lanes\n", nil, nil)
 		in.Explicit = explicitPath()
 		return in
-	}()); err == nil || !strings.Contains(err.Error(), "WORKCOPY_ROOT") {
+	}()); err == nil || !strings.Contains(err.Error(), "PARAGIT_ROOT") {
 		t.Errorf("a path the Windows build cannot reach must be refused naming the setting: %v", err)
 	}
 }

@@ -9,30 +9,30 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // TestSelectedDotNetProjectBuildsAndTestsInsideLane is opt-in because it runs
 // a NuGet restore. Its fixture and package caches are confined to t.TempDir.
 func TestSelectedDotNetProjectBuildsAndTestsInsideLane(t *testing.T) {
-	if os.Getenv("WORKCOPY_DOTNET_LANE_ACCEPTANCE") != "1" {
-		t.Skip("set WORKCOPY_DOTNET_LANE_ACCEPTANCE=1 to run the .NET restore/build/test acceptance")
+	if os.Getenv("PARAGIT_DOTNET_LANE_ACCEPTANCE") != "1" {
+		t.Skip("set PARAGIT_DOTNET_LANE_ACCEPTANCE=1 to run the .NET restore/build/test acceptance")
 	}
 	if _, err := exec.LookPath("dotnet"); err != nil {
-		t.Fatal("WORKCOPY_DOTNET_LANE_ACCEPTANCE=1 requires a .NET SDK on PATH")
+		t.Fatal("PARAGIT_DOTNET_LANE_ACCEPTANCE=1 requires a .NET SDK on PATH")
 	}
 
 	repository := testutil.NewRepository(t)
-	repository.Write(".gitignore", ".workcopy-build/\n")
-	repository.Write(".workcopy.json", `{"schemaVersion":1,"defaultProfile":"daily","discovery":{"adapters":["dotnet"]},"projects":[{"id":"contracts","path":"src/Contracts"},{"id":"api","path":"src/Api","dependencies":["contracts"]},{"id":"api-tests","path":"tests/Api.Tests","dependencies":["api"]}],"profiles":{"daily":{"include":["global.json","Directory.Build.props","Directory.Packages.props","Monorepo.sln",".gitignore"],"projects":["api-tests"],"dependencyClosure":"include"}}}`)
+	repository.Write(".gitignore", ".paragit-build/\n")
+	repository.Write(".paragit.json", `{"schemaVersion":1,"defaultProfile":"daily","discovery":{"adapters":["dotnet"]},"projects":[{"id":"contracts","path":"src/Contracts"},{"id":"api","path":"src/Api","dependencies":["contracts"]},{"id":"api-tests","path":"tests/Api.Tests","dependencies":["api"]}],"profiles":{"daily":{"include":["global.json","Directory.Build.props","Directory.Packages.props","Monorepo.sln",".gitignore"],"projects":["api-tests"],"dependencyClosure":"include"}}}`)
 	repository.Write("global.json", `{"sdk":{"version":"8.0.100","rollForward":"latestMajor","allowPrerelease":false}}`)
 	repository.Write("Directory.Build.props", `<Project>
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory).workcopy-build/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
-    <BaseOutputPath>$(MSBuildThisFileDirectory).workcopy-build/bin/$(MSBuildProjectName)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory).paragit-build/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory).paragit-build/bin/$(MSBuildProjectName)/</BaseOutputPath>
   </PropertyGroup>
 </Project>`)
 	repository.Write("Directory.Packages.props", `<Project>
@@ -78,7 +78,7 @@ public class CalculatorTests { [Fact] public void AddCombinesValues() => Assert.
 	}
 	filter := filepath.Join(lane, filepath.FromSlash(filterReport.Plan.Files[0]))
 	nugetPackages := filepath.Join(repository.Parent, "nuget-packages")
-	if configured := os.Getenv("WORKCOPY_DOTNET_NUGET_PACKAGES"); configured != "" {
+	if configured := os.Getenv("PARAGIT_DOTNET_NUGET_PACKAGES"); configured != "" {
 		nugetPackages = configured
 	}
 
@@ -107,14 +107,14 @@ public class CalculatorTests { [Fact] public void AddCombinesValues() => Assert.
 		if entry.IsDir() && entry.Name() == ".git" {
 			return filepath.SkipDir
 		}
-		if entry.IsDir() && (entry.Name() == "bin" || entry.Name() == "obj" || entry.Name() == ".workcopy-build") {
+		if entry.IsDir() && (entry.Name() == "bin" || entry.Name() == "obj" || entry.Name() == ".paragit-build") {
 			return fmt.Errorf("build output escaped lane: %s", path)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(lane, ".workcopy-build", "bin", "Api.Tests", "Debug", "net11.0", "Api.Tests.dll")); err != nil {
+	if _, err := os.Stat(filepath.Join(lane, ".paragit-build", "bin", "Api.Tests", "Debug", "net11.0", "Api.Tests.dll")); err != nil {
 		t.Fatalf("test output is not lane-local: %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func dotnetEnvironment(cacheRoot string) []string {
 		"NUGET_PACKAGES": true, "DOTNET_CLI_HOME": true, "DOTNET_CLI_TELEMETRY_OPTOUT": true,
 		"DOTNET_SKIP_FIRST_TIME_EXPERIENCE": true, "TEMP": true, "TMP": true,
 		"DOTNET_GENERATE_ASPNET_CERTIFICATE": true,
-		"WORKCOPY_DOTNET_NUGET_PACKAGES":     true,
+		"PARAGIT_DOTNET_NUGET_PACKAGES":      true,
 		"MSBUILDDISABLENODEREUSE":            true,
 		"DOTNET_CLI_USE_MSBUILD_SERVER":      true,
 		"USESHAREDCOMPILATION":               true,
@@ -167,7 +167,7 @@ func dotnetEnvironment(cacheRoot string) []string {
 }
 
 func nugetPackagesFor(cacheRoot string) string {
-	if configured := os.Getenv("WORKCOPY_DOTNET_NUGET_PACKAGES"); configured != "" {
+	if configured := os.Getenv("PARAGIT_DOTNET_NUGET_PACKAGES"); configured != "" {
 		return configured
 	}
 	return filepath.Join(cacheRoot, "nuget-packages")

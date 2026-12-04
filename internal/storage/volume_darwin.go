@@ -19,5 +19,5 @@ func fileSystemInfo(path string) (name string, links, clone Support, basis strin
 	case "msdos", "exfat":
 		return name, No, No, "FAT has neither hard links nor cloning", free, total, nil
 	}
-	return name, Unknown, Unknown, "filesystem type is not in Workcopy's table", free, total, nil
+	return name, Unknown, Unknown, "filesystem type is not in ParaGit's table", free, total, nil
 }

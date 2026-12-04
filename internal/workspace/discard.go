@@ -3,8 +3,8 @@ package workspace
 import (
 	"strings"
 
-	"workcopy/internal/model"
-	"workcopy/internal/project"
+	"paragit/internal/model"
+	"paragit/internal/project"
 )
 
 const maxDiscardPatterns = 64

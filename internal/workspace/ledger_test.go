@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/storage"
-	testfixture "workcopy/internal/testutil"
+	"paragit/internal/storage"
+	testfixture "paragit/internal/testutil"
 )
 
 func ledgerLane(t *testing.T, tracked map[string]string, config string) (*Engine, string) {
@@ -92,7 +92,7 @@ func TestStorageSplitsSourceFromOutputWithoutMisfilingTrackedFiles(t *testing.T)
 		t.Fatalf("other-local = %+v, want the scratch note only", other)
 	}
 	if class(t, detail, classMetadata).Files == 0 {
-		t.Fatal("Workcopy's own metadata was not accounted for")
+		t.Fatal("ParaGit's own metadata was not accounted for")
 	}
 	if output.AllocatedBytes < 70000 || output.ReclaimableBytes != output.AllocatedBytes {
 		t.Fatalf("private build output must be fully reclaimable: %+v", output)

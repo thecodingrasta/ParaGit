@@ -11,14 +11,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
 )
 
 func TestWindowsCrossProcessLockReportsWorkspaceBusy(t *testing.T) {
 	lockPath := filepath.Join(t.TempDir(), "lock")
 	child := exec.Command(os.Args[0], "-test.run=TestWindowsCrossProcessLockHelper", "--", lockPath)
-	child.Env = append(os.Environ(), "WORKCOPY_LOCK_HELPER=1")
+	child.Env = append(os.Environ(), "PARAGIT_LOCK_HELPER=1")
 	stdout, err := child.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestWindowsLockCanBeReacquiredAfterRelease(t *testing.T) {
 }
 
 func TestWindowsCrossProcessLockHelper(t *testing.T) {
-	if os.Getenv("WORKCOPY_LOCK_HELPER") != "1" {
+	if os.Getenv("PARAGIT_LOCK_HELPER") != "1" {
 		return
 	}
 	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "--" {

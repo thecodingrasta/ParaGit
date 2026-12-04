@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"workcopy/internal/model"
+	"paragit/internal/model"
 )
 
 // IsTempDirectory reports whether path is equal to or inside a system or
@@ -81,7 +81,7 @@ func (e *Engine) Path(ctx context.Context, name string) (Report, error) {
 	found := e.listView(record)
 	report.Workspace = &found
 	if found.Phase != "ready" {
-		return report, model.Fail(3, "workspace-not-ready", fmt.Sprintf("Lane %s is %s, so %s may be incomplete or gone. Run `workcopy recover %s`, or `workcopy destroy %s --force` to discard it.", name, found.Phase, found.Path, name, name))
+		return report, model.Fail(3, "workspace-not-ready", fmt.Sprintf("Lane %s is %s, so %s may be incomplete or gone. Run `paragit recover %s`, or `paragit destroy %s --force` to discard it.", name, found.Phase, found.Path, name, name))
 	}
 	return report, nil
 }

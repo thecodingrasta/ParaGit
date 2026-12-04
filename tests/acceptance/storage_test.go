@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 // storage through the shipped binary: it measures a real lane from inside it and

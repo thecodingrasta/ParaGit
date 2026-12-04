@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"workcopy/internal/settings"
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/settings"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 // connectAs connects a client that announces itself under clientName, to a
@@ -156,13 +156,13 @@ func TestAgentCannotOptConfigurationInOverMCP(t *testing.T) {
 		properties, _ := schema["properties"].(map[string]any)
 		for name := range properties {
 			lower := strings.ToLower(name)
-			if strings.Contains(lower, "config") && tool.Name != "workcopy_create" && tool.Name != "workcopy_discover" || strings.Contains(lower, "secret") || strings.Contains(lower, "include") && strings.Contains(tool.Name, "context") {
+			if strings.Contains(lower, "config") && tool.Name != "paragit_create" && tool.Name != "paragit_discover" || strings.Contains(lower, "secret") || strings.Contains(lower, "include") && strings.Contains(tool.Name, "context") {
 				t.Errorf("%s offers %q, which would let an agent widen what is copied", tool.Name, name)
 			}
 		}
 	}
 	// An argument the schema does not define is rejected, not ignored.
-	if _, err = session.CallTool(context.Background(), &mcp.CallToolParams{Name: "workcopy_create", Arguments: map[string]any{"name": "x", "projects": []string{"A"}, "agentContextConfig": []string{".kiro/settings/mcp.json"}}}); err == nil {
+	if _, err = session.CallTool(context.Background(), &mcp.CallToolParams{Name: "paragit_create", Arguments: map[string]any{"name": "x", "projects": []string{"A"}, "agentContextConfig": []string{".kiro/settings/mcp.json"}}}); err == nil {
 		out := call(t, session, "agent_context", ContextInput{})
 		for _, f := range out.Report.AgentContext.Included {
 			if strings.Contains(f.Path, "settings") {

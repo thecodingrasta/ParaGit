@@ -17,7 +17,7 @@ const (
 	// partnerSearchLimit bounds the work spent naming the earlier spelling, which
 	// only matters for the error message.
 	partnerSearchLimit = 500
-	nameProbePrefix    = ".workcopy-name-probe-"
+	nameProbePrefix    = ".paragit-name-probe-"
 )
 
 func hasNonASCII(name string) bool {

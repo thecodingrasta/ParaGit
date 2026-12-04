@@ -51,7 +51,7 @@ func TestSourceRootAcceptsLFAndCRLFModuleDeclarations(t *testing.T) {
 	for _, ending := range []string{"\n", "\r\n"} {
 		t.Run(fmtEnding(ending), func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			if err := os.WriteFile("go.mod", []byte("module workcopy"+ending+ending+"go 1.27"+ending), 0600); err != nil {
+			if err := os.WriteFile("go.mod", []byte("module paragit"+ending+ending+"go 1.27"+ending), 0600); err != nil {
 				t.Fatal(err)
 			}
 			err := run(context.Background(), []string{"unknown"})
@@ -61,7 +61,7 @@ func TestSourceRootAcceptsLFAndCRLFModuleDeclarations(t *testing.T) {
 		})
 	}
 	t.Chdir(t.TempDir())
-	if err := os.WriteFile("go.mod", []byte("module workcopy-other\r\n"), 0600); err != nil {
+	if err := os.WriteFile("go.mod", []byte("module paragit-other\r\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(context.Background(), []string{"unknown"}); err == nil || !strings.Contains(err.Error(), "source root") {
@@ -106,7 +106,7 @@ func TestReleaseVersionRejectsShellAndPathSyntax(t *testing.T) {
 func TestReleaseZipRetainsContentsAndExecutableMode(t *testing.T) {
 	directory := t.TempDir()
 	filename := filepath.Join(directory, "asset.zip")
-	entries := []archiveEntry{{Name: "workcopy", Data: []byte("executable"), Mode: 0755}, {Name: "LICENSE", Data: []byte("notice"), Mode: 0644}}
+	entries := []archiveEntry{{Name: "paragit", Data: []byte("executable"), Mode: 0755}, {Name: "LICENSE", Data: []byte("notice"), Mode: 0644}}
 	if err := writeArchive(filename, entries); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestFormattingRejectsLinkedSource(t *testing.T) {
 
 func TestCorrespondingSourceExcludesPrivateAndGeneratedFiles(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"go.mod", "go.sum", "LICENSE", "COPYRIGHT", "README.md", ".gitignore", ".editorconfig", ".gitattributes", "cmd/workcopy/main.go", "tools/dev/main.go", "docs/nested/guide.md", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".codex/private.md", ".cache/secret.go", ".git/config", "prebuilt/archive.zip", "dist/workcopy.exe", "unrelated.txt"} {
+	for _, name := range []string{"go.mod", "go.sum", "LICENSE", "COPYRIGHT", "README.md", ".gitignore", ".editorconfig", ".gitattributes", "cmd/paragit/main.go", "tools/dev/main.go", "docs/nested/guide.md", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".codex/private.md", ".cache/secret.go", ".git/config", "prebuilt/archive.zip", "dist/paragit.exe", "unrelated.txt"} {
 		filename := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
 			t.Fatal(err)
@@ -158,7 +158,7 @@ func TestCorrespondingSourceExcludesPrivateAndGeneratedFiles(t *testing.T) {
 			t.Error("source input omitted", name)
 		}
 	}
-	for _, name := range []string{".codex/private.md", ".cache/secret.go", ".git/config", "prebuilt/archive.zip", "dist/workcopy.exe", "unrelated.txt"} {
+	for _, name := range []string{".codex/private.md", ".cache/secret.go", ".git/config", "prebuilt/archive.zip", "dist/paragit.exe", "unrelated.txt"} {
 		if names[name] {
 			t.Error("private/generated file included", name)
 		}

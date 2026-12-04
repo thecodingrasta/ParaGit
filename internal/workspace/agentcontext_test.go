@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/settings"
-	"workcopy/internal/testutil"
+	"paragit/internal/settings"
+	"paragit/internal/testutil"
 )
 
 // settingsWith resolves settings from environment-style values only, so tests

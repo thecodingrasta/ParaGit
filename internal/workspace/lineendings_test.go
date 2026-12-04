@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 func numbered(prefix string, count int) string {

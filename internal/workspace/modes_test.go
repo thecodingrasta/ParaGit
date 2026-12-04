@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // unreliableModeRoot returns a directory on a filesystem that reports every
@@ -16,7 +16,7 @@ import (
 // CI, a /mnt/c drive in WSL). Otherwise the caller simulates the symptom.
 func unreliableModeRoot(t *testing.T) (string, bool) {
 	t.Helper()
-	base := os.Getenv("WORKCOPY_UNRELIABLE_MODE_FS")
+	base := os.Getenv("PARAGIT_UNRELIABLE_MODE_FS")
 	if base == "" {
 		return "", false
 	}
@@ -32,7 +32,7 @@ func unreliableModeRoot(t *testing.T) (string, bool) {
 		t.Fatal(err)
 	}
 	if info, statErr := os.Stat(probe); statErr != nil || info.Mode().Perm()&0111 == 0 {
-		t.Fatalf("WORKCOPY_UNRELIABLE_MODE_FS=%s does not report new files as executable (mode %v); mount a drvfs without metadata or a FAT volume with fmask=0000", base, info.Mode().Perm())
+		t.Fatalf("PARAGIT_UNRELIABLE_MODE_FS=%s does not report new files as executable (mode %v); mount a drvfs without metadata or a FAT volume with fmask=0000", base, info.Mode().Perm())
 	}
 	return directory, true
 }

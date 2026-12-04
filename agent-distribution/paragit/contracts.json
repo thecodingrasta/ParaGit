@@ -1,0 +1,23 @@
+{
+  "paragit_doctor": {},
+  "paragit_bootstrap": {"directory": "${REPOSITORY}"},
+  "paragit_discover": {"repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_list": {"repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_lane_context": {"name": "task-lane", "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_status": {"name": "task-lane", "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_storage": {"name": "task-lane", "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_create": {"name": "task-lane", "projects": ["discovered-project-id"], "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_expand": {"name": "task-lane", "projects": ["discovered-project-id"], "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_sync": {"name": "task-lane", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_resolve": {"name": "task-lane", "path": "src/file.go", "token": "current-conflict-token", "mode": "local", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_content": {"name": "task-lane", "token": "current-conflict-token", "side": "local", "byteOffset": 0, "byteLimit": 65536, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_review": {"name": "task-lane", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_batch_review": {"names": ["task-lane", "test-lane"], "branch": "main", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_solution": {"name": "task-lane", "path": "Product.sln", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_share": {"name": "task-lane", "path": "packages", "target": "${SHARED_TARGET}", "dependencyIdentity": "lockfile-sha256", "trustShared": false, "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_agent_context": {"name": "task-lane", "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_refresh_context": {"name": "task-lane", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_unshare": {"name": "task-lane", "path": "packages", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_recover": {"name": "task-lane", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"},
+  "paragit_destroy": {"name": "task-lane", "dryRun": true, "repo": "${REPOSITORY}", "root": "${WORK_ROOT}"}
+}

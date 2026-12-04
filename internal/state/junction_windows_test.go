@@ -2,10 +2,10 @@ package state
 
 import (
 	"os"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
 	"path/filepath"
 	"testing"
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
 )
 
 func TestNativeJunctionIsReadWithoutTraversingItsTarget(t *testing.T) {

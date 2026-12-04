@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible Workcopy defect.
+description: Report a reproducible ParaGit defect.
 body:
   - type: markdown
     attributes:
@@ -7,7 +7,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Workcopy version or commit
+      label: ParaGit version or commit
     validations:
       required: true
   - type: textarea

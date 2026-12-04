@@ -1,0 +1,20 @@
+{
+  "name": "ParaGit",
+  "pluginId": "paragit",
+  "description": "Create explicitly scoped, Git-free development lanes and prepare changes for human review.",
+  "publisher": "ParaGit maintainers",
+  "repository": "https://github.com/thecodingrasta/ParaGit",
+  "homepage": "https://github.com/thecodingrasta/ParaGit",
+  "license": "GPL-3.0-or-later",
+  "categories": ["Developer tools", "Code review", "Agents"],
+  "keywords": ["Git-free lanes", "MCP", "Agent Skills", "human review", "Go"],
+  "supportedPlatforms": ["Windows amd64", "Windows arm64 (release build; native runtime verification required)", "Linux amd64", "Linux arm64", "macOS amd64", "macOS arm64"],
+  "privacy": "The plugin starts ParaGit as a local stdio MCP subprocess. ParaGit reads the selected local checkout and stores lanes and review state under the configured ParaGit root. Batch review writes Git objects, including a candidate commit, to the source repository's object database. Preparing a review preserves the checked-out branch and its index. The server does not open a network listener, collect credentials, upload source, run builds, or land a batch.",
+  "suggestedPrompts": [
+    "Check ParaGit availability and MCP connectivity without creating a lane.",
+    "Preview an explicitly scoped ParaGit lane for this task.",
+    "Inspect a lane and prepare a human review without integrating it."
+  ],
+  "visualAssets": [],
+  "screenshots": []
+}

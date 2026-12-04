@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // TestMCPDiscoverListExpandSolutionShareUnshareRecover exercises the seven
-// workcopy_* MCP tools that TestMCPThreeWorkersValidateAndHandOffReviews and
+// paragit_* MCP tools that TestMCPThreeWorkersValidateAndHandOffReviews and
 // TestMCPMultipleRepositoriesAndDirectoryOnboarding do not call: discover,
 // list, expand, solution, share, unshare and recover. Each tool gets at
 // least one real success-path call through the official SDK client and, for

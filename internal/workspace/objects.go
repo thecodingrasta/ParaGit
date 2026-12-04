@@ -5,7 +5,7 @@ import (
 	"io"
 	"sync"
 
-	"workcopy/internal/git"
+	"paragit/internal/git"
 )
 
 // gitObjects serves file contents from the source repository to transactions,
@@ -14,7 +14,7 @@ import (
 // requests; it is started on first use and stopped when the lane is closed.
 //
 // Content stays recoverable: every accepted commit is pinned under
-// refs/workcopy before a transaction that depends on it is journalled, and the
+// refs/paragit before a transaction that depends on it is journalled, and the
 // transaction re-checks each object against the hash recorded in its journal.
 type gitObjects struct {
 	repository *git.Repository

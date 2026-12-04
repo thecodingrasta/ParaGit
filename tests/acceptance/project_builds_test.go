@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // Every project must be able to build, test and validate in its own lanes,
@@ -33,7 +33,7 @@ func goProject(t *testing.T, name string) *testutil.Repository {
 }
 
 // inLane runs a program with a lane as the working directory, as a build script
-// that asks `workcopy path` does.
+// that asks `paragit path` does.
 func inLane(t *testing.T, lane string, program string, args ...string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -63,7 +63,7 @@ func TestEachProjectBuildsAndTestsInItsOwnLanes(t *testing.T) {
 		if err := os.WriteFile(config, []byte(`{"schemaVersion":1,"destroy":{"discard":["bin/**"]}}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		writeProjectSettings(t, r, "WORKCOPY_CONFIG="+config+"\n")
+		writeProjectSettings(t, r, "PARAGIT_CONFIG="+config+"\n")
 	}
 
 	type lane struct{ project, name, path, version string }
@@ -87,7 +87,7 @@ func TestEachProjectBuildsAndTestsInItsOwnLanes(t *testing.T) {
 					}
 				}
 			}
-			// The path a script would use, asked of Workcopy and not assumed.
+			// The path a script would use, asked of ParaGit and not assumed.
 			stdout, _, code := run(t, r.Path, nil, "path", name)
 			if code != 0 || strings.TrimSpace(stdout) != created.Workspace.Path {
 				t.Fatalf("path %s/%s: %d %q", project, name, code, stdout)

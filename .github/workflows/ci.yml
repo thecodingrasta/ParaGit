@@ -4,7 +4,7 @@ on:
   workflow_call:
   pull_request:
   push:
-    branches: [main, master]
+    branches: [main, master, 'stabilization/**']
 permissions:
   contents: read
 concurrency:
@@ -63,13 +63,13 @@ jobs:
           set -eu
           /bin/bash ./scripts/dev.sh setup
           /bin/bash ./scripts/dev.sh build
-          ./dist/workcopy version
-          ./dist/workcopy doctor
-          ./dist/workcopy settings --settings "$RUNNER_TEMP/none.env" --init --dry-run
+          ./dist/paragit version
+          ./dist/paragit doctor
+          ./dist/paragit settings --settings "$RUNNER_TEMP/none.env" --init --dry-run
       - name: Lifecycle timing (informational, never fails the build)
         shell: bash
         env:
-          WORKCOPY_BENCH_FILES: '1500'
+          PARAGIT_BENCH_FILES: '1500'
         run: |
           go test ./internal/workspace -run '^$' -bench LaneLifecycle -benchtime=1x -timeout 10m | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Per-call filesystem costs (informational, never fails the build)
@@ -88,9 +88,9 @@ jobs:
         if: matrix.go == '1.27.4' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: workcopy-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          name: paragit-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
           path: |
-            dist/workcopy_*
+            dist/paragit_*
             dist/SHA256SUMS
             dist/AGENT_PLUGIN_SHA256SUMS
           if-no-files-found: error
@@ -104,8 +104,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
-      WORKCOPY_NODE_LANE_ACCEPTANCE: '1'
-      WORKCOPY_DOTNET_LANE_ACCEPTANCE: '1'
+      PARAGIT_NODE_LANE_ACCEPTANCE: '1'
+      PARAGIT_DOTNET_LANE_ACCEPTANCE: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
     steps:
@@ -155,12 +155,12 @@ jobs:
           echo "mode of a newly created file on the FAT volume: $mode"
           # Fail loudly if the premise of the next step is not true.
           test "$mode" = 777
-          echo "WORKCOPY_UNRELIABLE_MODE_FS=$mountpoint" >> "$GITHUB_ENV"
+          echo "PARAGIT_UNRELIABLE_MODE_FS=$mountpoint" >> "$GITHUB_ENV"
       - name: Lanes, reviews and cleanup on the mode-unreliable volume
         run: go test ./internal/workspace -run '^TestLaneOnFilesystemThatReportsEveryFileExecutable$' -count=1 -v
       - name: Strictly sequential bulk I/O gives identical results
         env:
-          WORKCOPY_IO_WORKERS: '1'
+          PARAGIT_IO_WORKERS: '1'
         run: go test ./internal/state ./internal/workspace -count=1 -timeout=600s
   vulnerabilities:
     runs-on: ubuntu-latest

@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/git"
-	"workcopy/internal/model"
+	"paragit/internal/fsops"
+	"paragit/internal/git"
+	"paragit/internal/model"
 )
 
 type Catalog struct {

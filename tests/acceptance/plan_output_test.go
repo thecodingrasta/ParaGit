@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
+	"paragit/internal/testutil"
 )
 
 // WC-021: `create --json` printed every file of a 4,160-file plan, 274,208 bytes,
@@ -19,7 +19,7 @@ func wideFixture(t *testing.T, files int) *testutil.Repository {
 	for n := 0; n < files; n++ {
 		r.Write(fmt.Sprintf("src/project%02d/folder%d/a-fairly-descriptive-file-name-%04d.cs", n%20, n%5, n), fmt.Sprintf("// file %d\n", n))
 	}
-	r.Write(".workcopy.json", `{"schemaVersion":1,"projects":[{"id":"core","path":"src/project00"},{"id":"extra","path":"src/project01"}]}`)
+	r.Write(".paragit.json", `{"schemaVersion":1,"projects":[{"id":"core","path":"src/project00"},{"id":"extra","path":"src/project01"}]}`)
 	r.Commit("wide")
 	return r
 }

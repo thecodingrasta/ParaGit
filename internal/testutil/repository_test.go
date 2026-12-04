@@ -29,7 +29,7 @@ func TestSourceRootFromDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	module := filepath.Join(root, "go.mod")
-	for _, declaration := range []string{"module workcopy\n", "module workcopy\r\n"} {
+	for _, declaration := range []string{"module paragit\n", "module paragit\r\n"} {
 		if err := os.WriteFile(module, []byte(declaration), 0600); err != nil {
 			t.Fatal(err)
 		}

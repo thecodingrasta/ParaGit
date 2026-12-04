@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 func connect(t *testing.T, opts Options) (*mcp.ClientSession, *testutil.Repository, *Server) {
@@ -50,7 +50,7 @@ func call(t *testing.T, session *mcp.ClientSession, name string, args any) Outpu
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "workcopy_" + name, Arguments: args})
+	r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "paragit_" + name, Arguments: args})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +134,11 @@ func TestBootstrapSelectionPaginationAndLaneContext(t *testing.T) {
 	if err != nil || len(resources.Resources) != 1 {
 		t.Fatalf("resources: %v %v", resources, err)
 	}
-	guide, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "workcopy://guide"})
+	guide, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "paragit://guide"})
 	if err != nil || !strings.Contains(guide.Contents[0].Text, "git checkout/reset/commit/push") {
 		t.Fatalf("guide: %v %v", guide, err)
 	}
-	prompt, err := session.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "workcopy_controller"})
+	prompt, err := session.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "paragit_controller"})
 	if err != nil || len(prompt.Messages) != 1 {
 		t.Fatalf("prompt: %v", err)
 	}
@@ -200,11 +200,11 @@ func TestToolSurfaceHasNoBypassAndRejectsUnknownArguments(t *testing.T) {
 			t.Fatalf("missing contract: %s", tool.Name)
 		}
 	}
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "workcopy_destroy", Arguments: map[string]any{"name": "one", "dryRun": false, "force": true}})
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "paragit_destroy", Arguments: map[string]any{"name": "one", "dryRun": false, "force": true}})
 	if err == nil && (result == nil || !result.IsError) {
 		t.Fatal("unknown force parameter accepted")
 	}
-	result, err = session.CallTool(context.Background(), &mcp.CallToolParams{Name: "workcopy_create", Arguments: map[string]any{"name": "one", "dryRun": false, "projects": []string{"A"}, "config": "other"}})
+	result, err = session.CallTool(context.Background(), &mcp.CallToolParams{Name: "paragit_create", Arguments: map[string]any{"name": "one", "dryRun": false, "projects": []string{"A"}, "config": "other"}})
 	if err == nil && (result == nil || !result.IsError) {
 		t.Fatal("arbitrary configuration path accepted")
 	}
@@ -227,8 +227,8 @@ func TestServerInstructionsStayCompactAndActionable(t *testing.T) {
 		t.Fatalf("server instructions are %d bytes; expected at most 1024", len(Instructions))
 	}
 	for _, required := range []string{
-		"workcopy_bootstrap",
-		"workcopy://guide",
+		"paragit_bootstrap",
+		"paragit://guide",
 		"scope.repo",
 		"scope.root",
 		"dry-run",
@@ -305,7 +305,7 @@ func TestExpansionPreviewReportsSourceBytes(t *testing.T) {
 
 func TestAliasedProjectValidationUsesManifestPath(t *testing.T) {
 	session, r, _ := connect(t, Options{})
-	r.Write(".workcopy.json", `{"schemaVersion":1,"discovery":{"adapters":["dotnet"]},"projects":[{"id":"api","path":"A","kind":"dotnet"}]}`)
+	r.Write(".paragit.json", `{"schemaVersion":1,"discovery":{"adapters":["dotnet"]},"projects":[{"id":"api","path":"A","kind":"dotnet"}]}`)
 	r.Commit("aliased project")
 	out := call(t, session, "create", Create{AllowTempRoot: true, Mutation: Mutation{Lane: Lane{Name: "one"}}, Projects: []string{"api"}})
 	if out.ExitCode != 0 {
@@ -329,7 +329,7 @@ func TestBusyCancellationAndShareConsent(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "workcopy_create", Arguments: Create{AllowTempRoot: true, Mutation: Mutation{Lane: Lane{Name: "one"}}, Projects: []string{"A"}}}); err == nil {
+	if _, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "paragit_create", Arguments: Create{AllowTempRoot: true, Mutation: Mutation{Lane: Lane{Name: "one"}}, Projects: []string{"A"}}}); err == nil {
 		t.Fatal("cancelled request accepted")
 	}
 	out = call(t, session, "create", Create{AllowTempRoot: true, Mutation: Mutation{Lane: Lane{Name: "one"}}, Projects: []string{"A"}})

@@ -2,7 +2,7 @@ package workspace
 
 import (
 	"context"
-	"workcopy/internal/project"
+	"paragit/internal/project"
 )
 
 func (e *Engine) DiscoverProjects(ctx context.Context, configPath string) (Report, error) {

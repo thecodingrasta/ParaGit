@@ -4,12 +4,12 @@ import (
 	"path/filepath"
 )
 
-// CacheLocation is where a build tool keeps a per-user cache. Workcopy never
+// CacheLocation is where a build tool keeps a per-user cache. ParaGit never
 // reads tool configuration files or runs the tool, so the path is the
 // environment variable's value or the tool's documented default.
 type CacheLocation struct {
 	Tool   string `json:"tool"`
-	Path   string `json:"path"`
+	Path   string `json:"path" paragitPath:"absolute"`
 	Source string `json:"source"`
 }
 

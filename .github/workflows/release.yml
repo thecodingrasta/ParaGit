@@ -54,7 +54,7 @@ jobs:
         with:
           name: release-downloads
           path: |
-            dist/workcopy_*
+            dist/paragit_*
             dist/SHA256SUMS
             dist/AGENT_PLUGIN_SHA256SUMS
           if-no-files-found: error
@@ -92,13 +92,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $extension = if ($env:TARGET.StartsWith('windows_')) { '.exe' } else { '' }
-          $name = "workcopy_$($env:VERSION)_$($env:TARGET)$extension"
+          $name = "paragit_$($env:VERSION)_$($env:TARGET)$extension"
           $checksum = Get-Content downloads/SHA256SUMS | Where-Object { $_.EndsWith("  $name") }
           if (!$checksum -or (Get-FileHash "downloads/$name" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $checksum.Split(' ')[0]) { throw 'Checksum mismatch' }
           $binary = "downloads/$name"
           if (-not $env:TARGET.StartsWith('windows_')) { chmod +x $binary; if ($LASTEXITCODE -ne 0) { throw 'chmod failed' } }
           $version = & $binary version --json | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $version.exitCode -ne 0 -or !$version.message.StartsWith("Workcopy $($env:VERSION) ($($env:TARGET.Replace('_','/')), ")) { throw 'Version or native architecture mismatch' }
+          if ($LASTEXITCODE -ne 0 -or $version.exitCode -ne 0 -or !$version.message.StartsWith("ParaGit $($env:VERSION) ($($env:TARGET.Replace('_','/')), ")) { throw 'Version or native architecture mismatch' }
           & $binary doctor --json
           if ($LASTEXITCODE -ne 0) { throw 'Doctor failed' }
           & $binary help --json
@@ -124,4 +124,4 @@ jobs:
           set -euo pipefail
           flags=(--verify-tag --draft --generate-notes)
           if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$VERSION" dist/workcopy_* dist/SHA256SUMS dist/AGENT_PLUGIN_SHA256SUMS "${flags[@]}"
+          gh release create "$VERSION" dist/paragit_* dist/SHA256SUMS dist/AGENT_PLUGIN_SHA256SUMS "${flags[@]}"

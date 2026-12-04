@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "paragit": {
+      "type": "stdio",
+      "command": "paragit",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/fsops"
+	"paragit/internal/fsops"
 )
 
 // A creation that cannot finish used to strand the lane: every command refused
 // it as not ready, recover only retries, and destroy would not touch it. The
-// owner's only way out was editing Workcopy's registry by hand. destroy --force
+// owner's only way out was editing ParaGit's registry by hand. destroy --force
 // now discards it, and only it.
 func TestDestroyForceDiscardsALaneWhoseCreationNeverFinished(t *testing.T) {
 	t.Parallel()
@@ -37,7 +37,7 @@ func TestDestroyForceDiscardsALaneWhoseCreationNeverFinished(t *testing.T) {
 	if _, statErr := os.Lstat(stuck); statErr != nil {
 		t.Fatalf("the interrupted creation should have left a partial directory: %v", statErr)
 	}
-	pins := func() int { return len(strings.Fields(r.Git("for-each-ref", "--format=%(refname)", "refs/workcopy/"))) }
+	pins := func() int { return len(strings.Fields(r.Git("for-each-ref", "--format=%(refname)", "refs/paragit/"))) }
 	if pins() != 2 {
 		t.Fatalf("expected one pin per registered lane, got %d", pins())
 	}
@@ -65,7 +65,7 @@ func TestDestroyForceDiscardsALaneWhoseCreationNeverFinished(t *testing.T) {
 	if _, statErr := os.Lstat(stuck); !os.IsNotExist(statErr) {
 		t.Fatalf("the partial directory must be gone: %v", statErr)
 	}
-	if leftover, _ := filepath.Glob(filepath.Join(e.WorkRoot, ".workcopy-trash-*")); len(leftover) != 0 {
+	if leftover, _ := filepath.Glob(filepath.Join(e.WorkRoot, ".paragit-trash-*")); len(leftover) != 0 {
 		t.Fatalf("quarantine must be cleaned up: %v", leftover)
 	}
 	if pins() != 1 {
@@ -91,7 +91,7 @@ func TestDestroyForceDiscardsALaneWhoseCreationNeverFinished(t *testing.T) {
 func TestDestroyForceDiscardsAnUnfinishedLaneWithNoDirectory(t *testing.T) {
 	t.Parallel()
 	_, e, lane := fixtureLane(t)
-	opened, err := e.openLane("task")
+	opened, err := e.openLane(t.Context(), "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +162,10 @@ func TestNameCollisionOnTheLaneVolumeIsRefusedBeforeAnythingIsWritten(t *testing
 	if _, statErr := os.Lstat(filepath.Join(e.WorkRoot, "task")); !os.IsNotExist(statErr) {
 		t.Errorf("no lane directory may exist: %v", statErr)
 	}
-	if registrations, _ := filepath.Glob(filepath.Join(e.WorkRoot, ".workcopy-registry", "*.json")); len(registrations) != 0 {
+	if registrations, _ := filepath.Glob(filepath.Join(e.WorkRoot, ".paragit-registry", "*.json")); len(registrations) != 0 {
 		t.Errorf("no registration may exist: %v", registrations)
 	}
-	if pins := strings.TrimSpace(r.Git("for-each-ref", "refs/workcopy/")); pins != "" {
+	if pins := strings.TrimSpace(r.Git("for-each-ref", "refs/paragit/")); pins != "" {
 		t.Errorf("no pinned ref may exist:\n%s", pins)
 	}
 	findNameCollision = was

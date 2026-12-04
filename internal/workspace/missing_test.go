@@ -8,20 +8,20 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
 )
 
 func failureCode(t *testing.T, err error) string {
 	t.Helper()
 	var failure *model.Failure
 	if !errors.As(err, &failure) {
-		t.Fatalf("expected a Workcopy failure, got %v", err)
+		t.Fatalf("expected a ParaGit failure, got %v", err)
 	}
 	return failure.Code
 }
 
-// WC-015: a lane directory deleted outside Workcopy must be reported as
+// WC-015: a lane directory deleted outside ParaGit must be reported as
 // missing everywhere and be clearable without touching anything else.
 func TestMissingLaneIsReportedAndClearedWithoutTouchingNeighbours(t *testing.T) {
 	t.Parallel()
@@ -70,7 +70,7 @@ func TestMissingLaneIsReportedAndClearedWithoutTouchingNeighbours(t *testing.T) 
 	}
 	var failure *model.Failure
 	errors.As(err, &failure)
-	if !strings.Contains(failure.Message, filepath.Join(".workcopy-registry", "task.json")) || !strings.Contains(failure.Message, lane) {
+	if !strings.Contains(failure.Message, filepath.Join(".paragit-registry", "task.json")) || !strings.Contains(failure.Message, lane) {
 		t.Fatalf("message must name the directory and the registry file: %s", failure.Message)
 	}
 	for _, dryRun := range []bool{true, false} {
@@ -79,10 +79,10 @@ func TestMissingLaneIsReportedAndClearedWithoutTouchingNeighbours(t *testing.T) 
 		}
 	}
 
-	if pins := strings.Fields(r.Git("for-each-ref", "--format=%(refname)", "refs/workcopy/")); len(pins) != 2 {
+	if pins := strings.Fields(r.Git("for-each-ref", "--format=%(refname)", "refs/paragit/")); len(pins) != 2 {
 		t.Fatalf("both lanes should pin before clearing, got %q", pins)
 	}
-	registration := filepath.Join(e.WorkRoot, ".workcopy-registry", "task.json")
+	registration := filepath.Join(e.WorkRoot, ".paragit-registry", "task.json")
 	planned, err := e.Destroy(ctx, "task", false, true)
 	if err != nil || planned.Plan == nil {
 		t.Fatalf("dry-run destroy: %+v %v", planned, err)
@@ -99,7 +99,7 @@ func TestMissingLaneIsReportedAndClearedWithoutTouchingNeighbours(t *testing.T) 
 		t.Fatal("registration survived destroy")
 	}
 	// Only the surviving lane may still pin its baseline.
-	if pins := strings.Fields(r.Git("for-each-ref", "--format=%(refname)", "refs/workcopy/")); len(pins) != 1 || pins[0] == "" {
+	if pins := strings.Fields(r.Git("for-each-ref", "--format=%(refname)", "refs/paragit/")); len(pins) != 1 || pins[0] == "" {
 		t.Fatalf("expected exactly the other lane's pin, got %q", pins)
 	}
 	if _, err = os.Stat(review.Review.Path); err != nil {
@@ -153,7 +153,7 @@ func TestAbandonReviewDropsOnlyUnfinishedReceiptsAndKeepsFiles(t *testing.T) {
 	}
 
 	// Simulate an interrupted preparation that someone then edited by hand.
-	opened, err := e.openLane("task")
+	opened, err := e.openLane(t.Context(), "task")
 	if err != nil {
 		t.Fatal(err)
 	}

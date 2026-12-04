@@ -4,8 +4,8 @@ import (
 	"context"
 	"runtime"
 
-	"workcopy/internal/fsops"
-	"workcopy/internal/model"
+	"paragit/internal/fsops"
+	"paragit/internal/model"
 )
 
 // executableBitsRespected decides at creation whether a lane tracks POSIX
@@ -27,7 +27,7 @@ func (e *Engine) executableBitsRespected(ctx context.Context, registry *fsops.Ro
 	if err != nil {
 		return false, err
 	}
-	probe := ".workcopy-registry/mode-probe-" + id
+	probe := ".paragit-registry/mode-probe-" + id
 	if err = registry.WriteAtomic(probe, []byte("probe\n"), 0600); err != nil {
 		return false, err
 	}

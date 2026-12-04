@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "paragit-skills",
+  "version": "{{VERSION}}",
+  "description": "Guided ParaGit setup, lane management, review, storage, and repository validation workflows.",
+  "author": {"name": "ParaGit maintainers"},
+  "homepage": "https://github.com/thecodingrasta/ParaGit",
+  "repository": "https://github.com/thecodingrasta/ParaGit",
+  "license": "GPL-3.0-or-later",
+  "keywords": ["paragit", "agent skills", "developer tools"]
+}

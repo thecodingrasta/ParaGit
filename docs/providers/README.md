@@ -1,10 +1,10 @@
 # Provider implementation guides
 
-**Provider references checked 18 November 2026.** These pages compare official provider contracts and examples with Workcopy's source and package. Use the publication guide's manual workflow to qualify each supported application.
+**Provider references checked 18 November 2026.** These pages compare official provider contracts and examples with ParaGit's source and package. Use the publication guide's manual workflow to qualify each supported application.
 
-The common [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) uses root `plugin.json`, `skills/`, and `mcp.json` for a portable plugin. Workcopy's `agent-distribution/workcopy/plugin/` supplies those files, the six canonical skills, README and license notices; its MCP server launches the separately installed Workcopy CLI. A host must have that CLI, Git and the intended checkout available in its own execution environment. The [Agent Skills specification](https://agentskills.io/specification) defines the skill directories and frontmatter. Provider pages describe differences from this common route and link official working examples where available.
+The common [Agent Plugins 1.0 specification](https://agent-plugins.org/specification) uses root `plugin.json`, `skills/`, and `mcp.json` for a portable plugin. ParaGit's `agent-distribution/paragit/plugin/` supplies those files, the six canonical skills, README and license notices; its MCP server launches the separately installed ParaGit CLI. A host must have that CLI, Git and the intended checkout available in its own execution environment. The [Agent Skills specification](https://agentskills.io/specification) defines the skill directories and frontmatter. Provider pages describe differences from this common route and link official working examples where available.
 
-| Route | Workcopy implementation | Remaining evidence |
+| Route | ParaGit implementation | Remaining evidence |
 | --- | --- | --- |
 | Portable plugin | Devin, Kiro Power, Hermes, Copilot and the ChatGPT desktop local marketplace can use the root plugin. The Git source and ZIP include notices. | Real installation and user journeys in each host. |
 | Native plugin | Claude Code, Cursor and Antigravity have host-specific manifests and MCP configuration. | Host acceptance; Antigravity also needs its genuine logo. |

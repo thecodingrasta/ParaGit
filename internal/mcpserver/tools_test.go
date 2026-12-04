@@ -91,7 +91,7 @@ func TestAgentContextToolsOverMCP(t *testing.T) {
 	r.Write(".newtool/rules/a.md", "an unrecognised tool\n")
 
 	boot := call(t, session, "bootstrap", Bootstrap{})
-	if boot.Context == nil || boot.Context.AgentContext == nil || boot.Context.AgentContext.Files != 1 || len(boot.Context.AgentContext.Candidates) != 1 || !strings.Contains(boot.Context.AgentContext.Guidance, "WORKCOPY_AGENT_CONTEXT_INCLUDE") {
+	if boot.Context == nil || boot.Context.AgentContext == nil || boot.Context.AgentContext.Files != 1 || len(boot.Context.AgentContext.Candidates) != 1 || !strings.Contains(boot.Context.AgentContext.Guidance, "PARAGIT_AGENT_CONTEXT_INCLUDE") {
 		t.Fatalf("bootstrap should summarise agent context and name the setting: %+v", boot.Context)
 	}
 	preview := call(t, session, "agent_context", ContextInput{})
@@ -137,8 +137,8 @@ func TestAgentContextToolsOverMCP(t *testing.T) {
 	}
 
 	// The guide resource and both prompts carry the agent-context rules.
-	resource, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "workcopy://guide"})
-	if err != nil || !strings.Contains(resource.Contents[0].Text, "workcopy_refresh_context") || !strings.Contains(resource.Contents[0].Text, "WORKCOPY_AGENT_CONTEXT_CONFIG") || !strings.Contains(resource.Contents[0].Text, "notSelected") || !strings.Contains(resource.Contents[0].Text, "Credentials, media") {
+	resource, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "paragit://guide"})
+	if err != nil || !strings.Contains(resource.Contents[0].Text, "paragit_refresh_context") || !strings.Contains(resource.Contents[0].Text, "PARAGIT_AGENT_CONTEXT_CONFIG") || !strings.Contains(resource.Contents[0].Text, "notSelected") || !strings.Contains(resource.Contents[0].Text, "Credentials, media") {
 		t.Fatalf("guide resource: %v", err)
 	}
 }
@@ -167,7 +167,7 @@ func TestMCPWorkRootTempGuardrailLocalGitAndWorktreeFreeReview(t *testing.T) {
 		t.Fatalf("create with workRoot and git failed: %+v", created)
 	}
 
-	// workcopy_list with workRoot alias finds the lane outside default root.
+	// paragit_list with workRoot alias finds the lane outside default root.
 	listed := call(t, session, "list", Empty{Scope: Scope{Repo: r.Path, WorkRoot: customRoot}})
 	if listed.ExitCode != 0 || len(listed.Report.Workspaces) != 1 || listed.Report.Workspaces[0].Name != "worker" {
 		t.Fatalf("list with workRoot failed: %+v", listed)

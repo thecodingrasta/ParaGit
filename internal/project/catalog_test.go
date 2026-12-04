@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"workcopy/internal/git"
-	"workcopy/internal/model"
-	"workcopy/internal/testutil"
+	"paragit/internal/git"
+	"paragit/internal/model"
+	"paragit/internal/testutil"
 )
 
 func TestDotnetDiscoveryFindsLiteralReferences(t *testing.T) {

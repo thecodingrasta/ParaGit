@@ -1,5 +1,5 @@
 name: Feature request
-description: Describe a workflow that Workcopy does not support.
+description: Describe a workflow that ParaGit does not support.
 body:
   - type: textarea
     id: problem

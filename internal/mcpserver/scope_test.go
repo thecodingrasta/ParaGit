@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"workcopy/internal/testutil"
-	"workcopy/internal/workspace"
+	"paragit/internal/testutil"
+	"paragit/internal/workspace"
 )
 
 func TestCommandStartsWithoutRepository(t *testing.T) {

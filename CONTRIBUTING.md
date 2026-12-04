@@ -25,7 +25,7 @@ go run ./tools/dev format
 go run ./tools/dev validate
 ```
 
-**Mandatory for versioned/release commits:** Before committing a release or generating a versioned commit message for `vX.Y.Z`, update `"defaultVersion"` in `agent-distribution/workcopy/agentdist.json` and `"version"` in `agent-distribution/workcopy/plugin/plugin.json`, `agent-distribution/workcopy/adapters/claude-code/.claude-plugin/plugin.json`, and `agent-distribution/workcopy/adapters/cursor/.cursor-plugin/plugin.json` to `X.Y.Z`, and verify with:
+**Mandatory for versioned/release commits:** Before committing a release or generating a versioned commit message for `vX.Y.Z`, update `"defaultVersion"` in `agent-distribution/paragit/agentdist.json` and `"version"` in `agent-distribution/paragit/plugin/plugin.json`, `agent-distribution/paragit/adapters/claude-code/.claude-plugin/plugin.json`, and `agent-distribution/paragit/adapters/cursor/.cursor-plugin/plugin.json` to `X.Y.Z`, and verify with:
 
 ```sh
 go run ./tools/agentdist validate --release-version X.Y.Z
@@ -60,7 +60,7 @@ Go does not provide race detection for every target, including Windows arm64. On
 The .NET lane acceptance is separate because it performs a NuGet restore and needs a .NET SDK plus feed access. Run it only when that restore is approved:
 
 ```powershell
-$env:WORKCOPY_DOTNET_LANE_ACCEPTANCE = '1'
+$env:PARAGIT_DOTNET_LANE_ACCEPTANCE = '1'
 go test ./tests/acceptance -run '^TestSelectedDotNetProjectBuildsAndTestsInsideLane$' -count=1
 ```
 
@@ -69,7 +69,7 @@ The test confines its Git fixture, NuGet package cache and build outputs to temp
 The offline Node fixture also requires explicit script approval. It uses installed Node/npm, tiny local workspace scripts, no dependencies or installs, and private npm configuration/cache:
 
 ```powershell
-$env:WORKCOPY_NODE_LANE_ACCEPTANCE = '1'
+$env:PARAGIT_NODE_LANE_ACCEPTANCE = '1'
 go test ./tests/acceptance -run '^TestSelectedNodeWorkspaceBuildsAndTestsInsideLane$' -count=1
 ```
 
@@ -79,31 +79,31 @@ It runs `npm --offline --ignore-scripts run build` and `run test`. The named scr
 
 Two environment variables select where some tests run, so a contributor on WSL can reproduce filesystem bugs without a CI round trip:
 
-- `WORKCOPY_UNRELIABLE_MODE_FS=DIR` points at a directory on a filesystem that reports every new file as executable (a `drvfs` mount made without the `metadata` option, or FAT mounted with `fmask=0000`). `TestLaneOnFilesystemThatReportsEveryFileExecutable` then creates its lanes there and refuses to run if the premise is false. Without it the test simulates the symptom with `chmod` on Unix.
-- `WORKCOPY_BENCH_FILES=N` enables `BenchmarkLaneLifecycle`. Set `TEMP`/`TMPDIR` to the filesystem under test.
+- `PARAGIT_UNRELIABLE_MODE_FS=DIR` points at a directory on a filesystem that reports every new file as executable (a `drvfs` mount made without the `metadata` option, or FAT mounted with `fmask=0000`). `TestLaneOnFilesystemThatReportsEveryFileExecutable` then creates its lanes there and refuses to run if the premise is false. Without it the test simulates the symptom with `chmod` on Unix.
+- `PARAGIT_BENCH_FILES=N` enables `BenchmarkLaneLifecycle`. Set `TEMP`/`TMPDIR` to the filesystem under test.
 
-`WORKCOPY_IO_WORKERS=1` runs bulk file operations sequentially. The per-package timeout is ten minutes for `go run ./tools/dev test` and fifteen minutes for the race-enabled `go run ./tools/dev validate`. These limits guard against hangs. The acceptance suite can take over nine minutes on hosted Windows runners.
+`PARAGIT_IO_WORKERS=1` runs bulk file operations sequentially. The per-package timeout is ten minutes for `go run ./tools/dev test` and fifteen minutes for the race-enabled `go run ./tools/dev validate`. These limits guard against hangs. The acceptance suite can take over nine minutes on hosted Windows runners.
 
 ## Settings isolation, interop and coverage guards
 
-Test binaries call `testutil.IsolateSettings()` from `TestMain`, which removes every `WORKCOPY_*` variable and points `WORKCOPY_SETTINGS` at an empty file, so your own preferences never change a result. Use `settings.Builtin()` or an injected `settings.Inputs` in new tests rather than reading the environment.
+Test binaries call `testutil.IsolateSettings()` from `TestMain`, which removes every `PARAGIT_*` variable and points `PARAGIT_SETTINGS` at an empty file, so your own preferences never change a result. Use `settings.Builtin()` or an injected `settings.Inputs` in new tests rather than reading the environment.
 
-`tests/interop` needs a Windows machine with a WSL distribution (`WORKCOPY_INTEROP_DISTRO`, default `Debian`) and Git on both sides. Run it from Windows for the Linux-build-on-a-Windows-drive direction and from inside WSL for the `workcopy.exe`-from-WSL direction. It skips elsewhere.
+`tests/interop` needs a Windows machine with a WSL distribution (`PARAGIT_INTEROP_DISTRO`, default `Debian`) and Git on both sides. Run it from Windows for the Linux-build-on-a-Windows-drive direction and from inside WSL for the `paragit.exe`-from-WSL direction. It skips elsewhere.
 
 Two guards fail the package when a command or tool has no test: the acceptance package compares the commands in the binary's help with the ones it ran, and the MCP package compares the server's tool list with the tools its tests called. Adding a command or tool without a test fails CI. They apply to full runs, not `-run` selections.
 
 ## Local acceptance environment controls
 
-The canonical `go run ./tools/dev test` and `go run ./tools/dev validate` tasks detect when the process temporary directory is inside a Git checkout and relocate child test processes to a local directory outside Git checkouts. If the host cannot provide a safe location, set `WORKCOPY_TEST_TEMP` to one explicitly. Do not move Workcopy's production workspace root inside a checkout to work around this boundary.
+The canonical `go run ./tools/dev test` and `go run ./tools/dev validate` tasks detect when the process temporary directory is inside a Git checkout and relocate child test processes to a local directory outside Git checkouts. If the host cannot provide a safe location, set `PARAGIT_TEST_TEMP` to one explicitly. Do not move ParaGit's production workspace root inside a checkout to work around this boundary.
 
 For the opt-in .NET lane acceptance, use a unique lane/cache directory and suppress first-run side effects in the child process. The fixture already applies these controls; real-project handoffs should do the same:
 
 ```powershell
-$env:WORKCOPY_DOTNET_LANE_ACCEPTANCE = '1'
+$env:PARAGIT_DOTNET_LANE_ACCEPTANCE = '1'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
-$env:NUGET_PACKAGES = Join-Path $env:TEMP 'workcopy-nuget-agent'
+$env:NUGET_PACKAGES = Join-Path $env:TEMP 'paragit-nuget-agent'
 go test ./tests/acceptance -run '^TestSelectedDotNetProjectBuildsAndTestsInsideLane$' -count=1
 ```
 

@@ -11,7 +11,7 @@ var unlockFileEx = syscall.NewLazyDLL("kernel32.dll").NewProc("UnlockFileEx")
 
 // Keep the coordination byte outside the lock file's normal contents. Windows
 // rejects reads that overlap an exclusive byte-range lock, and the lane scan
-// reads .workcopy/lock while its writer lock is held.
+// reads .paragit/lock while its writer lock is held.
 const lockOffset = 1
 
 func lockFile(file *os.File) error {
